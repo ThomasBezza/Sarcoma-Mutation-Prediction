@@ -123,3 +123,9 @@ data/raw/tcga_luad_wsi/manifest.csv
 data/raw/mutations/tcga_luad_mutation_labels.csv
 data/processed/tiles/
 data/processed/embeddings/
+
+.DS_Store
+data/raw/slides/
+data/raw/tcga_luad_wsi/*.csv
+data/.DS_Store
+data/raw/.DS_Store
