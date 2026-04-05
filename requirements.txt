@@ -1,0 +1,14 @@
+requests
+tqdm
+pandas
+numpy
+Pillow
+h5py
+torch>=2.0.0
+torchvision>=0.15.0
+timm>=1.0.3
+huggingface-hub
+openslide-python
+einops
+scikit-learn
+gigapath @ git+https://github.com/prov-gigapath/prov-gigapath.git
