@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+from typing import Optional
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,7 +78,8 @@ def extract_slide_embedding(
     tile_encoder: torch.nn.Module,
     slide_encoder: torch.nn.Module,
     batch_size: int,
-) -> np.ndarray | None:
+) -> Optional[np.ndarray]:
+
     from gigapath.pipeline import (
         run_inference_with_slide_encoder,
         run_inference_with_tile_encoder,
@@ -104,6 +106,7 @@ def main():
     parser.add_argument("--keep-tiles", action="store_true")
     parser.add_argument("--max-slides", type=int, default=None)
     parser.add_argument("--skip-existing", action="store_true")
+    parser.add_argument("--max-tiles", type=int, default=2048)
     args = parser.parse_args()
 
     assert "HF_TOKEN" in os.environ, (
@@ -117,7 +120,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     tile_dir.mkdir(parents=True, exist_ok=True)
 
-    manifest = pd.read_csv(args.manifest)
+    manifest = pd.read_csv(args.manifest, sep="\t")
     log.info("Loaded manifest with %d slides", len(manifest))
 
     if args.max_slides is not None:
@@ -133,8 +136,9 @@ def main():
 
     for idx, row in manifest.iterrows():
         patient_id = row["patient_id"]
-        file_name = row["file_name"]
-        slide_path = str(wsi_dir / file_name)
+        file_name = row["filename"]
+        gdc_id = row["id"]
+        slide_path = str(wsi_dir / gdc_id / file_name)
 
         emb_path = output_dir / f"{patient_id}_embedding.csv"
         if args.skip_existing and emb_path.exists():
@@ -158,6 +162,10 @@ def main():
         if not image_paths:
             log.warning("  No tiles produced for %s — skipping", patient_id)
             continue
+
+        if args.max_tiles is not None and len(image_paths) > args.max_tiles:
+            log.info("  Capping tiles from %d to %d for %s", len(image_paths), args.max_tiles, patient_id)
+            image_paths = image_paths[:args.max_tiles]
 
         embedding = extract_slide_embedding(image_paths, tile_encoder, slide_encoder, args.batch_size)
         if embedding is None:
