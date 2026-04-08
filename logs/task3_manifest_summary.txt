@@ -1,0 +1,16 @@
+metadata_NTRK3.csv
+shape: (39, 1)
+columns: ['patient_id\tcase_id\tid\tfilename\tmd5\tsize\tstate']
+
+metadata_PIK3CA.csv
+shape: (27, 1)
+columns: ['patient_id\tcase_id\tid\tfilename\tmd5\tsize\tstate']
+
+metadata_PIK3CA_pilot.csv
+shape: (2, 1)
+columns: ['patient_id\tcase_id\tid\tfilename\tmd5\tsize\tstate']
+
+metadata_TP53.csv
+shape: (245, 1)
+columns: ['patient_id\tcase_id\tid\tfilename\tmd5\tsize\tstate']
+
