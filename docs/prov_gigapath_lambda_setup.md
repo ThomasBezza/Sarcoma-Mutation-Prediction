@@ -44,3 +44,13 @@ model = gigapath.slide_encoder.create_model(
 )
 print("model load ok")
 PY
+
+## Notes
+- For the initial pilot, we use Prov-GigaPath tile encoder embeddings with simple slide-level pooling. We are deferring full Prov-GigaPath slide encoder inference because the LongNet fallback attention path on Lambda is not yet backend-compatible with upstream tensor-shape expectations. Revisit only after pilot validation or when running on an environment with supported FlashAttention.
+
+
+Path A was used for the pilot
+- embeddings are mean-pooled tile encoder outputs
+- slide encoder remains unresolved on Lambda due to fallback attention incompatibility
+- pilot succeeded on 2 PIK3CA slides with --max-tiles 1024
+- output dimensionality was 1536

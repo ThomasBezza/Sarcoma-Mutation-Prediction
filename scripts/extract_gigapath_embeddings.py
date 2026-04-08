@@ -79,22 +79,24 @@ def extract_slide_embedding(
     slide_encoder: torch.nn.Module,
     batch_size: int,
 ) -> Optional[np.ndarray]:
-
-    from gigapath.pipeline import (
-        run_inference_with_slide_encoder,
-        run_inference_with_tile_encoder,
-    )
+    from gigapath.pipeline import run_inference_with_tile_encoder
 
     if not image_paths:
         return None
 
-    tile_out = run_inference_with_tile_encoder(image_paths, tile_encoder, batch_size=batch_size)
-    slide_out = run_inference_with_slide_encoder(
-        slide_encoder_model=slide_encoder, **tile_out
+    tile_out = run_inference_with_tile_encoder(
+        image_paths,
+        tile_encoder,
+        batch_size=batch_size,
     )
-    embedding = slide_out["last_layer_embed"].squeeze(0).numpy()
-    return embedding
 
+    tile_embeds = tile_out["tile_embeds"]  # shape: [num_tiles, embed_dim]
+
+    if tile_embeds is None or len(tile_embeds) == 0:
+        return None
+
+    embedding = tile_embeds.mean(dim=0).cpu().numpy()
+    return embedding
 
 def main():
     parser = argparse.ArgumentParser(description="Extract Prov-GigaPath slide embeddings for TCGA-LUAD WSIs")
@@ -120,7 +122,17 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     tile_dir.mkdir(parents=True, exist_ok=True)
 
-    manifest = pd.read_csv(args.manifest, sep="\t")
+    manifest = pd.read_csv(args.manifest, sep=None, engine="python")
+    log.info("Manifest path: %s", args.manifest)
+    log.info("Manifest columns: %s", list(manifest.columns))
+
+    required_cols = ["patient_id", "filename", "id"]
+    missing_cols = [c for c in required_cols if c not in manifest.columns]
+    if missing_cols:
+        raise ValueError(
+            f"Manifest missing required columns {missing_cols}. "
+            f"Parsed columns were: {list(manifest.columns)}"
+        )
     log.info("Loaded manifest with %d slides", len(manifest))
 
     if args.max_slides is not None:
