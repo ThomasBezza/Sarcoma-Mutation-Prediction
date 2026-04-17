@@ -1,7 +1,7 @@
 """
 - Code for task 5: creating stratified folds
-- Adds columns with fold_id numbers from 0 to 4 (keeps folds consistent so experiments are comparable)
-- Creates MOCK labels to test infrastructure before gene data is complete
+- Adds columns with fold_id with numbers from 0 to 4 (keeps folds consistent so experiments are comparable)
+- Creates MOCK labels to confirm that folds are properly stratified (before the other gene embeddings finish)
 """
 
 import pandas as pd
@@ -11,7 +11,7 @@ from pathlib import Path
 
 def create_stratified_folds(input_csv_path, target_col, num_folds=[5, 10]):
     """
-    Takes in a CSV file that already has mutation labels,
+    Takes in a CSV file that ALREADY has mutation labels,
     adds fold assignment columns,
     and saves it as a new file with '_with_folds' suffix.
     """
@@ -25,7 +25,7 @@ def create_stratified_folds(input_csv_path, target_col, num_folds=[5, 10]):
         col_name = f"fold_{k}_id"
         df[col_name] = -1
         
-        # Stratification handles the imbalanced classes (0s and 1s)
+        # can handle imbalances
         skf = StratifiedKFold(n_splits=k, shuffle=True, random_state=123)
         
         y = df[target_col].values
@@ -33,15 +33,15 @@ def create_stratified_folds(input_csv_path, target_col, num_folds=[5, 10]):
         for fold_idx, (_, test_index) in enumerate(skf.split(np.zeros(len(y)), y)):
             df.loc[test_index, col_name] = fold_idx
             
-    # Save output (e.g., MOCK_labels.csv -> MOCK_labels_with_folds.csv)
     output_path = input_csv_path.with_name(input_csv_path.stem + "_with_folds" + input_csv_path.suffix)
     df.to_csv(output_path, index=False)
     print(f"Successfully added fold_id columns and saved to: {output_path.name}")
     return output_path
 
-def create_MOCK_files():
+def create_MOCK_files(mutation_chance = 0.30):
     """
-    Creates a CSV with fake mutation labels (0s and 1s) but NO fold columns
+    Creates a CSV with fake mutation labels (mutation_chance likelihood of being a 1)
+    But NO fold columns
     Returns a list of paths to the created files
     """
     genes = ["PIK3CA", "NTRK3", "TP53"]
@@ -60,10 +60,8 @@ def create_MOCK_files():
 
         df = pd.read_csv(input_file)
         
-        # Create mock labels only
         np.random.seed(123) 
         # df[gene] = np.random.randint(0, 2, size=len(df))
-        mutation_chance = 0.30
         df[gene] = np.random.choice(
             [0, 1], 
             size=len(df), 
@@ -82,12 +80,11 @@ if __name__ == "__main__":
     for file_path, gene_name in mock_info:
         create_stratified_folds(file_path, target_col=gene_name)
 
-    # 3. SELF-TEST: Verification of the final product
     print("\n--- Verification ---")
     for file_path, gene_name in mock_info:
         final_path = file_path.with_name(file_path.stem + "_with_folds" + file_path.suffix)
         if final_path.exists():
             df_final = pd.read_csv(final_path)
-            # Check if folds are balanced (5-fold)
             counts = df_final.groupby(['fold_5_id', gene_name]).size().unstack(fill_value=0)
             print(f"Distribution for {gene_name}:\n{counts}\n")
+    # each column should contain almost equal numbers within itself. numbers should sum to 26 for PIK3CA
