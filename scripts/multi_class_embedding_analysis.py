@@ -11,7 +11,9 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.manifold import TSNE
 import matplotlib.pyplot as plt
 import seaborn as sns
+import os
 from pathlib import Path
+
 
 def load_combined_data(genes, base_path):
     all_dfs = []
@@ -78,10 +80,11 @@ def run_multiclass_logistic(X_scaled, y):
     print(f"Mean Accuracy: {scores.mean():.4f} (+/- {scores.std() * 2:.2f})")
 
 def main():
-    project_root = Path(r"C:\Users\jason\Sarcoma-Mutation-Prediction")
+    script_path = Path(__file__).resolve()
+    project_root = script_path.parent.parent 
     base_data_path = project_root / "data" / "processed" / "embeddings_task3"
     
-    # if you have all, it does poorly probably because there's so much TP53
+    # if you include all 3 mutations, it does poorly probably because there's so much TP53
     # without it, it still does poorly actually
     genes_to_analyze = ['PIK3CA', 'NTRK3', 'TP53']
     
