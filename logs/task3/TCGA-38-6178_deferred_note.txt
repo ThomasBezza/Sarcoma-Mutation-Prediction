@@ -1,0 +1,12 @@
+Deferred slide: TCGA-38-6178
+
+Reason:
+The slide repeatedly failed during the original full-ROI tiling workflow.
+Process hung early in the loading phase (during slide copy/initialization) with no Python error message.
+Blocks forward progress because it is the first unfinished slide on resume.
+
+Action:
+Removed this slide from the active TP53 remaining manifest so the rest of the cohort could complete under the same OG workflow.
+
+Next step:
+Revisit this slide separately as an explicitly documented exception case if needed.
