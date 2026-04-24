@@ -1,0 +1,11 @@
+]633;E;echo "Task 3 run start: $(date)";a0a8d3e6-1a81-49b4-a6ae-36c6eddd4690]633;CTask 3 run start: Mon Apr  6 19:35:14 UTC 2026
+
+branch: thomas/task3-full-extraction
+sarcoma_head: 84afa3470cd09d0fc8e6885af16b597f75d7c7ee
+prov_gigapath_head: 206f935bf68e03424d0e0efd0fa5c50cc861b99e
+manifest: data/manifests/task3/runs/metadata_PIK3CA_normalized.csv
+wsi_dir: data/raw/tcga_luad_wsi/PIK3CA
+tile_dir: data/processed/tiles_task3/PIK3CA
+output_dir: data/processed/embeddings_task3/PIK3CA
+batch_size: 128
+max_tiles: 1024

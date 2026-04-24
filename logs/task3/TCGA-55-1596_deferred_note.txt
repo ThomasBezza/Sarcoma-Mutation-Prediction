@@ -1,0 +1,8 @@
+Slide: TCGA-55-1596
+Date Deferred: 2026-04-18
+Reason: Hangs during ROI tiling - excessive tissue area
+Status: Deferred indefinitely
+Notes:
+- Gets stuck during tile generation phase
+- Large tissue area (70559 x 146818 pixels at full res, 51133 tiles)
+- Excessive memory/computational load for tile processing

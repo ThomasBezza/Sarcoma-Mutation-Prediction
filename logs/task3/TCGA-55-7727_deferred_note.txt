@@ -1,0 +1,8 @@
+Slide: TCGA-55-7727
+Date Deferred: 2026-04-19
+Reason: Hangs during ROI processing - excessive tissue area
+Status: Deferred indefinitely
+Notes:
+- Gets stuck in LoadROId phase
+- Large tissue area (90260 x 134302 pixels at full res)
+- Process timeout during bbox computation

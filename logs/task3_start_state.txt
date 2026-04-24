@@ -1,0 +1,10 @@
+]633;E;echo "Task 3 start: $(date)";a0a8d3e6-1a81-49b4-a6ae-36c6eddd4690]633;CTask 3 start: Mon Apr  6 19:21:55 UTC 2026
+
+Sarcoma branch:
+thomas/task3-full-extraction
+
+Sarcoma HEAD:
+84afa3470cd09d0fc8e6885af16b597f75d7c7ee
+
+Prov-GigaPath HEAD:
+206f935bf68e03424d0e0efd0fa5c50cc861b99e
