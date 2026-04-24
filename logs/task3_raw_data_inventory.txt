@@ -1,0 +1,24 @@
+]633;E;echo "Task 3 raw data inventory: $(date)";a0a8d3e6-1a81-49b4-a6ae-36c6eddd4690]633;CTask 3 raw data inventory: Mon Apr  6 19:23:43 UTC 2026
+
+[top-level folders under data/raw/tcga_luad_wsi]
+NTRK3
+PIK3CA
+PIK3CA_pilot
+TP53
+manifest_NTRK3.csv
+manifest_PIK3CA.csv
+manifest_TP53.csv
+metadata_NTRK3.csv
+metadata_PIK3CA.csv
+metadata_PIK3CA_pilot.csv
+metadata_TP53.csv
+
+[top-level files under data/raw/tcga_luad_wsi]
+data/raw/tcga_luad_wsi/.gitkeep
+data/raw/tcga_luad_wsi/manifest_NTRK3.csv
+data/raw/tcga_luad_wsi/manifest_PIK3CA.csv
+data/raw/tcga_luad_wsi/manifest_TP53.csv
+data/raw/tcga_luad_wsi/metadata_NTRK3.csv
+data/raw/tcga_luad_wsi/metadata_PIK3CA.csv
+data/raw/tcga_luad_wsi/metadata_PIK3CA_pilot.csv
+data/raw/tcga_luad_wsi/metadata_TP53.csv
