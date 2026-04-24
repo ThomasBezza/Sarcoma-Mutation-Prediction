@@ -214,8 +214,8 @@ def main():
     manifest_cols = ["id", "filename", "md5", "size", "state"]
     metadata_cols = ["patient_id", "case_id", "id", "filename", "md5", "size", "state"]
 
-    df[manifest_cols].to_csv(manifest_path, index=False)
-    df[metadata_cols].to_csv(metadata_path, index=False)
+    df[manifest_cols].to_csv(manifest_path, index=False, sep="\t")
+    df[metadata_cols].to_csv(metadata_path, index=False, sep="\t")
 
     log.info("Manifest saved to %s (%d slides)", manifest_path, len(df))
     log.info("Metadata saved to %s (%d slides)", metadata_path, len(df))
