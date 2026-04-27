@@ -41,6 +41,10 @@ if __name__ == "__main__":
     script_path = Path(__file__).resolve()
     project_root = script_path.parent.parent
     data_path = project_root / "data" / "processed" / "embeddings_task3"
+
+    # might want to add WT later if it's the same format
+    # or maybe PIK3CA_WT, NTRK3_WT, TP53_WT if we have 6 csvs.
+    # or i'd have to adapt this to properly stratify if we have WTs with positives together in any way (3 csvs or 1 big csv)
     genes_list = ['PIK3CA', 'NTRK3', 'TP53']
     
     add_patient_folds_to_csvs(data_path, genes_list)
