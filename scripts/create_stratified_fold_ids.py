@@ -45,6 +45,6 @@ if __name__ == "__main__":
     # might want to add WT later if it's the same format
     # or maybe PIK3CA_WT, NTRK3_WT, TP53_WT if we have 6 csvs.
     # or i'd have to adapt this to properly stratify if we have WTs with positives together in any way (3 csvs or 1 big csv)
-    genes_list = ['PIK3CA', 'NTRK3', 'TP53']
+    genes_list = ['PIK3CA', 'NTRK3', 'TP53', 'TP53_WT']
     
     add_patient_folds_to_csvs(data_path, genes_list)
