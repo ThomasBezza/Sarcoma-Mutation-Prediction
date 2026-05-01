@@ -11,4 +11,5 @@ huggingface-hub
 openslide-python
 einops
 scikit-learn
+umap-learn
 gigapath @ git+https://github.com/prov-gigapath/prov-gigapath.git
