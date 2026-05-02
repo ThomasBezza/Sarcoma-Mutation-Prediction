@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tile TCGA-LUAD whole slide images and extract 768-dim slide embeddings using
-Prov-GigaPath's tile encoder (ViT-Giant) and slide encoder (LongNet)."""
+"""Tile TCGA-LUAD whole slide images and extract 768-dim slide-level embeddings
+using Prov-GigaPath's tile encoder (ViT-Giant, 1536-dim per tile) followed by the
+LongNet slide encoder, which aggregates tile embeddings with spatial coordinates."""
 
 import argparse
 import logging
@@ -194,7 +195,7 @@ def extract_slide_embedding(
     slide_encoder: torch.nn.Module,
     batch_size: int,
 ) -> Optional[np.ndarray]:
-    from gigapath.pipeline import run_inference_with_tile_encoder
+    from gigapath.pipeline import run_inference_with_tile_encoder, run_inference_with_slide_encoder
 
     if not image_paths:
         return None
@@ -205,12 +206,19 @@ def extract_slide_embedding(
         batch_size=batch_size,
     )
 
-    tile_embeds = tile_out["tile_embeds"]  # shape: [num_tiles, embed_dim]
+    tile_embeds = tile_out["tile_embeds"]
+    coords = tile_out["coords"]
 
     if tile_embeds is None or len(tile_embeds) == 0:
         return None
 
-    embedding = tile_embeds.mean(dim=0).cpu().numpy()
+    slide_out = run_inference_with_slide_encoder(
+        slide_encoder_model=slide_encoder,
+        tile_embeds=tile_embeds,
+        coords=coords,
+    )
+
+    embedding = slide_out["last_layer_embed"].squeeze().cpu().numpy()
     return embedding
 
 def main():
