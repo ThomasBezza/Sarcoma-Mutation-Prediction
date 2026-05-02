@@ -1,50 +1,74 @@
 """
-- Code for task 5: creating stratified folds
-- Adds columns with fold_5_id to the all_slide_embeddings
-    - Values are from 0 to 4
-    - Keeps folds consistent so experiments are comparable
+- Task 5: Create stratified 5-Fold patient fold ids
+- Creates 8 mutational profile buckets to balance 3 independent binary tasks.
+    - Every combination of the 3 mutations (2^3 = 8)
+        - Note that, as it is now, the negative-negative-negative profile will only have data from TP53_WT (it's mutually exclusive with all mutant sets)
+- When doing Task 6, use consistent numbering across CSVs to produce each of 5 groups
 """
 
 import pandas as pd
-from sklearn.model_selection import KFold
+from sklearn.model_selection import StratifiedKFold
 from pathlib import Path
 
-def add_patient_folds_to_csvs(base_path, genes):
-    for gene in genes:
-        file_path = base_path / gene / "all_slide_embeddings.csv"
-        
+def create_stratified_folds(data_path, core_gene_sets = ['TP53', 'PIK3CA', 'NTRK3'], mutually_exclusive_gene_sets = ['TP53_WT']):
+    patient_data = {}
+    patient_to_exclusive_folder = {}
+
+    # in the future we might have more mutually_exclusive_gene_sets that are mutually exclusive with all other mutually_exclusive_gene_sets and all core_gene_sets
+    all_folders = core_gene_sets + mutually_exclusive_gene_sets
+    
+    for folder in all_folders:
+        file_path = data_path / folder / "all_slide_embeddings.csv"
         if file_path.exists():
             df = pd.read_csv(file_path)
+            u_patients = df['patient_id'].unique()
             
-            # all patients are unique within the data set for a specific mutation
-            unique_patients = sorted(df['patient_id'].unique())
-            
-            # using KFold here since we are only looking at positives (one class)
-            kf = KFold(n_splits=5, shuffle=True, random_state=123)
-            
-            patient_to_fold = {}
-            for fold_idx, (_, test_idx) in enumerate(kf.split(unique_patients)):
-                for i in test_idx:
-                    patient_to_fold[unique_patients[i]] = fold_idx
-            
-            # add the column
-            df['fold_5_id'] = df['patient_id'].map(patient_to_fold)
-            
-            output_path = file_path.with_name("all_slide_embeddings_with_folds.csv")
-            df.to_csv(output_path, index=False)
-            
-            print(f"Added fold_5_id to {gene}: {len(df)} rows.")
+            for p_id in u_patients:
+                if p_id not in patient_data:
+                    patient_data[p_id] = set()
+                
+                # if in a mutation folder, add that gene to their profile
+                if folder in core_gene_sets:
+                    patient_data[p_id].add(folder)
+                else:
+                    # track which mutually exclusive folder they belong to
+                    patient_to_exclusive_folder[p_id] = folder
+
+    # make rows
+    rows = []
+    for p_id, muts in patient_data.items():
+        if not muts:
+            bucket = patient_to_exclusive_folder.get(p_id, "Unknown_WT") # this negative-negative-negative does not exist outside of the specifically designated 
         else:
-            print(f"Could not find {file_path}")
+            # sort to ensure "TP53_PIK3CA" and "PIK3CA_TP53" are recognized as the same
+            bucket = "_".join(sorted(list(muts)))
+        rows.append({'patient_id': p_id, 'bucket': bucket})
+
+    df_master = pd.DataFrame(rows)
+    
+    print('for example, \"NTRK3_TP53\" means the set of all patients who are positive for NTRK3 and positive for TP53 but negative for PIK3CA')
+    print(df_master['bucket'].value_counts())
+
+    # stratify, shuffling with fixed random seed 123 
+    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=123)
+    df_master['fold_5_id'] = -1
+
+    for fold_idx, (_, test_idx) in enumerate(skf.split(df_master, df_master['bucket'])):
+        df_master.loc[test_idx, 'fold_5_id'] = fold_idx
+
+    patient_to_fold = dict(zip(df_master['patient_id'], df_master['fold_5_id']))
+
+    # save fold IDs to new CSV that's just the original CSV with an extra column (and "_with_folds" on its name)
+    for folder in all_folders:
+        file_path = data_path / folder / "all_slide_embeddings.csv"
+        if file_path.exists():
+            df_emb = pd.read_csv(file_path)
+            df_emb['fold_5_id'] = df_emb['patient_id'].map(patient_to_fold)
+
+            output_path = file_path.with_name("all_slide_embeddings_with_folds.csv")
+            df_emb.to_csv(output_path, index=False)
+            print(f"Updated: {output_path}")
 
 if __name__ == "__main__":
-    script_path = Path(__file__).resolve()
-    project_root = script_path.parent.parent
-    data_path = project_root / "data" / "processed" / "embeddings_task3"
-
-    # might want to add WT later if it's the same format
-    # or maybe PIK3CA_WT, NTRK3_WT, TP53_WT if we have 6 csvs.
-    # or i'd have to adapt this to properly stratify if we have WTs with positives together in any way (3 csvs or 1 big csv)
-    genes_list = ['PIK3CA', 'NTRK3', 'TP53', 'TP53_WT']
-    
-    add_patient_folds_to_csvs(data_path, genes_list)
+    base_data_path = Path("data/processed/embeddings_task3")
+    create_stratified_folds(base_data_path)
