@@ -70,5 +70,5 @@ def create_stratified_folds(data_path, core_gene_sets = ['TP53', 'PIK3CA', 'NTRK
             print(f"Updated: {output_path}")
 
 if __name__ == "__main__":
-    base_data_path = Path("data/processed/embeddings_task3")
-    create_stratified_folds(base_data_path)
+    create_stratified_folds(Path("data/processed/embeddings_task3_without_LongNet"))
+    create_stratified_folds(Path("data/processed/embeddings_task3_using_LongNet"))
