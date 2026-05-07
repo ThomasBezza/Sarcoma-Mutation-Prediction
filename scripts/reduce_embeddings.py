@@ -26,20 +26,29 @@ GENES = ["NTRK3", "PIK3CA", "TP53"]
 
 
 def load_all_embeddings(emb_root: Path) -> dict[str, np.ndarray]:
-    """Load per-patient embedding CSVs from every subdirectory under emb_root.
+    """Load embeddings from all subdirectories under emb_root.
 
-    Returns a dict mapping patient_id -> 1-D numpy array.
-    If a patient appears in multiple folders, the first occurrence wins.
+    Reads consolidated all_slide_embeddings.csv files first, then falls back
+    to individual per-patient CSVs. Returns a dict mapping patient_id -> 1-D
+    numpy array. If a patient appears in multiple folders, first occurrence wins.
     """
     patient_vectors: dict[str, np.ndarray] = {}
     for subdir in sorted(emb_root.iterdir()):
         if not subdir.is_dir():
             continue
-        for f in sorted(subdir.glob("TCGA-*_embedding.csv")):
-            pid = f.stem.replace("_embedding", "")
-            if pid in patient_vectors:
-                continue
-            patient_vectors[pid] = pd.read_csv(f, header=None).values.flatten()
+        consolidated = subdir / "all_slide_embeddings.csv"
+        if consolidated.exists():
+            df = pd.read_csv(consolidated)
+            feat_cols = [c for c in df.columns if c.startswith("dim_")]
+            for _, row in df.iterrows():
+                pid = row["patient_id"]
+                if pid not in patient_vectors:
+                    patient_vectors[pid] = row[feat_cols].values.astype(np.float32)
+        else:
+            for f in sorted(subdir.glob("TCGA-*_embedding.csv")):
+                pid = f.stem.replace("_embedding", "")
+                if pid not in patient_vectors:
+                    patient_vectors[pid] = pd.read_csv(f, header=None).values.flatten()
     return patient_vectors
 
 
@@ -63,7 +72,7 @@ def save_reduced(patient_ids: list[str], reduced: np.ndarray, output_path: Path)
 
 def main():
     parser = argparse.ArgumentParser(description="Reduce slide embedding dimensions via PCA and UMAP")
-    parser.add_argument("--input-dir", default="data/processed/embeddings_task3")
+    parser.add_argument("--input-dir", default="data/processed/embeddings_task3_using_LongNet")
     parser.add_argument("--labels-dir", default="data/labels")
     parser.add_argument("--output-dir", default="data/processed/reduced_embeddings")
     parser.add_argument("--dims", default=",".join(str(d) for d in TARGET_DIMS))
