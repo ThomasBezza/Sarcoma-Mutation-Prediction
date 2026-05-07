@@ -12,4 +12,5 @@ openslide-python
 einops
 scikit-learn
 umap-learn
+xgboost
 gigapath @ git+https://github.com/prov-gigapath/prov-gigapath.git
