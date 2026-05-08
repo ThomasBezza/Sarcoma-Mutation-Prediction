@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Train and evaluate ML models for mutation prediction using nested 5-fold
-stratified cross-validation. For each gene and reduced embedding type, trains
-Logistic Regression, Random Forest, XGBoost, SVM, and MLP with hyperparameter
-tuning on the inner folds and evaluation on the held-out outer fold.
-Results are printed to console; best model per gene is selected by AUC."""
+"""Trains 17 model types across 12 embedding types per gene, ranks by AUC,
+and prints the top 6 (model + embedding) combinations per gene."""
 
 import argparse
-import json
 import logging
 import warnings
 from collections import Counter
@@ -15,14 +11,28 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.ensemble import (
+    AdaBoostClassifier,
+    ExtraTreesClassifier,
+    GradientBoostingClassifier,
+    RandomForestClassifier,
+)
+from sklearn.linear_model import (
+    LogisticRegression,
+    RidgeClassifier,
+    SGDClassifier,
+)
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.naive_bayes import GaussianNB
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVC
+from sklearn.svm import SVC, LinearSVC
+from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
 warnings.filterwarnings("ignore")
@@ -34,6 +44,7 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 GENES = ["NTRK3", "PIK3CA", "TP53"]
+
 EMBEDDING_TYPES = [
     "pca_50", "pca_64", "pca_100", "pca_128", "pca_150", "pca_200",
     "umap_50", "umap_64", "umap_100", "umap_128", "umap_150", "umap_200",
@@ -44,7 +55,8 @@ def get_models_and_params():
     """Return dict of model name -> (estimator, param_grid).
 
     Param keys are prefixed with 'clf__' for use inside a Pipeline with
-    StandardScaler.
+    StandardScaler. Models that lack predict_proba are wrapped with
+    CalibratedClassifierCV.
     """
     return {
         "LogisticRegression": (
@@ -75,11 +87,11 @@ def get_models_and_params():
                 "clf__max_depth": [3, 6],
             },
         ),
-        "SVM": (
-            SVC(class_weight="balanced", probability=True, random_state=42),
+        "SVC-RBF": (
+            SVC(kernel="rbf", class_weight="balanced", probability=True, random_state=42),
             {
                 "clf__C": [0.1, 1, 10],
-                "clf__kernel": ["rbf", "linear"],
+                "clf__gamma": ["scale", "auto"],
             },
         ),
         "MLP": (
@@ -87,6 +99,85 @@ def get_models_and_params():
             {
                 "clf__hidden_layer_sizes": [(64,), (128,), (64, 32)],
                 "clf__alpha": [0.001, 0.01],
+            },
+        ),
+        "KNN": (
+            KNeighborsClassifier(),
+            {
+                "clf__n_neighbors": [3, 5, 11, 21],
+                "clf__weights": ["uniform", "distance"],
+            },
+        ),
+        "LDA": (
+            LinearDiscriminantAnalysis(solver="lsqr", shrinkage="auto"),
+            {},
+        ),
+        "LinearSVC": (
+            CalibratedClassifierCV(
+                LinearSVC(class_weight="balanced", max_iter=5000, random_state=42),
+                cv=3,
+            ),
+            {
+                "clf__estimator__C": [0.01, 0.1, 1, 10],
+            },
+        ),
+        "Ridge": (
+            CalibratedClassifierCV(
+                RidgeClassifier(class_weight="balanced"),
+                cv=3,
+            ),
+            {
+                "clf__estimator__alpha": [0.1, 1, 10, 100],
+            },
+        ),
+        "SGD": (
+            CalibratedClassifierCV(
+                SGDClassifier(
+                    loss="modified_huber",
+                    class_weight="balanced",
+                    max_iter=2000,
+                    random_state=42,
+                ),
+                cv=3,
+            ),
+            {
+                "clf__estimator__alpha": [1e-4, 1e-3, 1e-2],
+                "clf__estimator__penalty": ["l2", "l1", "elasticnet"],
+            },
+        ),
+        "GradientBoosting": (
+            GradientBoostingClassifier(random_state=42),
+            {
+                "clf__n_estimators": [100, 200],
+                "clf__learning_rate": [0.01, 0.1],
+                "clf__max_depth": [3, 5],
+            },
+        ),
+        "AdaBoost": (
+            AdaBoostClassifier(random_state=42),
+            {
+                "clf__n_estimators": [50, 100, 200],
+                "clf__learning_rate": [0.1, 0.5, 1.0],
+            },
+        ),
+        "GaussianNB": (
+            GaussianNB(),
+            {
+                "clf__var_smoothing": [1e-9, 1e-7, 1e-5, 1e-3],
+            },
+        ),
+        "ExtraTrees": (
+            ExtraTreesClassifier(class_weight="balanced", random_state=42),
+            {
+                "clf__n_estimators": [100, 200],
+                "clf__max_depth": [5, 10, None],
+            },
+        ),
+        "DecisionTree": (
+            DecisionTreeClassifier(class_weight="balanced", random_state=42),
+            {
+                "clf__max_depth": [3, 5, 10, None],
+                "clf__min_samples_leaf": [1, 5, 10],
             },
         ),
     }
@@ -117,7 +208,6 @@ def load_gene_data(
     X = merged[feat_cols].values.astype(np.float32)
     y = merged["label"].values.astype(int)
     pids = merged["patient_id"].tolist()
-
     return X, y, pids
 
 
@@ -139,7 +229,7 @@ def evaluate_model(
 
         pipe = Pipeline([
             ("scaler", StandardScaler()),
-            ("clf", estimator),
+            ("clf", clone(estimator)),
         ])
 
         if model_name == "XGBoost":
@@ -147,17 +237,22 @@ def evaluate_model(
             spw = neg / pos if pos > 0 else 1.0
             pipe.set_params(clf__scale_pos_weight=spw)
 
-        grid = GridSearchCV(
-            pipe,
-            param_grid,
-            cv=inner_cv,
-            scoring="roc_auc",
-            n_jobs=-1,
-            refit=True,
-        )
-        grid.fit(X_train, y_train)
+        if param_grid:
+            grid = GridSearchCV(
+                pipe,
+                param_grid,
+                cv=inner_cv,
+                scoring="roc_auc",
+                n_jobs=-1,
+                refit=True,
+            )
+            grid.fit(X_train, y_train)
+            best_pipe = grid
+        else:
+            pipe.fit(X_train, y_train)
+            best_pipe = pipe
 
-        y_prob = grid.predict_proba(X_test)[:, 1]
+        y_prob = best_pipe.predict_proba(X_test)[:, 1]
         fold_aucs.append(roc_auc_score(y_test, y_prob))
 
     return {
@@ -168,7 +263,7 @@ def evaluate_model(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Train ML models with nested stratified 5-fold CV"
+        description="Classical ML sweep on reduced embeddings with nested stratified 5-fold CV"
     )
     parser.add_argument(
         "--reduced-dir",
@@ -177,12 +272,14 @@ def main():
     parser.add_argument("--labels-dir", default="data/labels")
     parser.add_argument("--genes", default=",".join(GENES))
     parser.add_argument("--embeddings", default=",".join(EMBEDDING_TYPES))
+    parser.add_argument("--top-k", type=int, default=6)
     args = parser.parse_args()
 
     reduced_dir = Path(args.reduced_dir)
     labels_dir = Path(args.labels_dir)
     genes = [g.strip() for g in args.genes.split(",")]
     emb_types = [e.strip() for e in args.embeddings.split(",")]
+    top_k = args.top_k
 
     outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     inner_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
@@ -198,20 +295,19 @@ def main():
         for emb_type in emb_types:
             data = load_gene_data(gene, emb_type, reduced_dir, labels_dir)
             if data is None:
-                log.warning("  %s / %s: no data — skipping", gene, emb_type)
+                log.warning("  [%s] No data for %s/%s — skipping",
+                            emb_type, gene, emb_type)
                 continue
 
             X, y, pids = data
-            n_pos = int(y.sum())
-            n_neg = len(y) - n_pos
-            log.info("  %s / %s: %d samples (%d pos, %d neg), %d features",
-                     gene, emb_type, len(y), n_pos, n_neg, X.shape[1])
+            n_pos, n_neg = int(y.sum()), len(y) - int(y.sum())
+            log.info("  [%s] %d samples (%d pos, %d neg), %d features",
+                     emb_type, len(y), n_pos, n_neg, X.shape[1])
 
             for model_name, (estimator, param_grid) in models_and_params.items():
                 try:
-                    est_clone = clone(estimator)
                     metrics = evaluate_model(
-                        model_name, est_clone, param_grid,
+                        model_name, estimator, param_grid,
                         X, y, outer_cv, inner_cv,
                     )
                     all_results.append({
@@ -225,23 +321,21 @@ def main():
                 except Exception as e:
                     log.error("    %s failed: %s", model_name, e)
 
-    log.info("\n" + "=" * 60)
-    log.info("BEST MODEL PER GENE (by mean AUC)")
-    log.info("=" * 60)
     results_df = pd.DataFrame(all_results)
+
+    log.info("\n" + "=" * 60)
+    log.info("TOP %d (MODEL + EMBEDDING) PER GENE (by mean AUC)", top_k)
+    log.info("=" * 60)
     for gene in genes:
         gene_df = results_df[results_df["gene"] == gene].dropna(subset=["mean_auc"])
         if gene_df.empty:
             continue
-        best = gene_df.loc[gene_df["mean_auc"].idxmax()]
-        log.info(
-            "  %s: %s on %s — AUC=%.4f (+/-%.4f)",
-            gene,
-            best["model"],
-            best["embedding"],
-            best["mean_auc"],
-            best["std_auc"],
-        )
+        top = gene_df.nlargest(top_k, "mean_auc")
+        log.info("\n  %s:", gene)
+        for rank, (_, row) in enumerate(top.iterrows(), 1):
+            log.info("    #%d  %-22s  %-12s  AUC=%.4f (+/-%.4f)",
+                     rank, row["model"], row["embedding"],
+                     row["mean_auc"], row["std_auc"])
 
     log.info("\nDone.")
 
