@@ -5,7 +5,6 @@ deduplicated to one representative slide per patient."""
 import argparse
 import json
 import logging
-import os
 import time
 from pathlib import Path
 
@@ -94,12 +93,20 @@ def query_diagnostic_slides() -> list[dict]:
         GDC_FILES_ENDPOINT,
         headers={"Content-Type": "application/json"},
         json=params,
+        timeout=120,
     )
     resp.raise_for_status()
 
     data = resp.json()["data"]
     hits = data["hits"]
-    log.info("GDC returned %d files (pagination total: %d)", len(hits), data["pagination"]["total"])
+    total = data["pagination"]["total"]
+    log.info("GDC returned %d files (pagination total: %d)", len(hits), total)
+    if len(hits) < total:
+        log.warning(
+            "GDC returned only %d of %d total files — results are INCOMPLETE. "
+            "Increase the 'size' parameter or add pagination.",
+            len(hits), total,
+        )
     return hits
 
 
