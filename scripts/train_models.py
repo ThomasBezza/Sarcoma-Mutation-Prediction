@@ -274,11 +274,9 @@ def load_gene_data(
     if not labels_path.exists():
         return None
     labels_df = pd.read_csv(labels_path)[["patient_id", "label"]]
-
     matched = labels_df[labels_df["patient_id"].isin(all_embeddings)].reset_index(drop=True)
     if matched.empty:
         return None
-
     pids = matched["patient_id"].tolist()
     X = np.array([all_embeddings[p] for p in pids], dtype=np.float32)
     y = matched["label"].values.astype(int)
