@@ -3,7 +3,6 @@
 from the cBioPortal REST API. Outputs a CSV with 1 = Mutated, 0 = Wild-Type."""
 
 import argparse
-import json
 import logging
 from pathlib import Path
 
@@ -25,11 +24,13 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
+REQUEST_TIMEOUT = 60
+
 def get_sequenced_sample_ids(study: str) -> list[str]:
     sample_list_id = f"{study}_sequenced"
     url = f"{CBIOPORTAL_API}/sample-lists/{sample_list_id}/sample-ids"
     log.info("Fetching sequenced sample IDs from %s ...", url)
-    resp = requests.get(url, headers={"Accept": "application/json"})
+    resp = requests.get(url, headers={"Accept": "application/json"}, timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
     sample_ids = resp.json()
     log.info("Found %d sequenced samples", len(sample_ids))
@@ -45,7 +46,7 @@ def fetch_mutations_for_gene(study: str, entrez_id: int, gene_name: str) -> set[
         "entrezGeneIds": [entrez_id],
     }
     log.info("Fetching mutations for %s (Entrez %d)...", gene_name, entrez_id)
-    resp = requests.post(url, json=body, headers={"Content-Type": "application/json", "Accept": "application/json"})
+    resp = requests.post(url, json=body, headers={"Content-Type": "application/json", "Accept": "application/json"}, timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
     mutations = resp.json()
     mutated_samples = {m["sampleId"] for m in mutations}
@@ -58,7 +59,7 @@ def get_gene_panel_coverage(study: str, sample_ids: list[str]) -> dict[str, str 
     url = f"{CBIOPORTAL_API}/molecular-profiles/{mol_profile}/gene-panel-data/fetch"
     body = {"sampleIds": sample_ids}
     log.info("Fetching gene panel data for %d samples...", len(sample_ids))
-    resp = requests.post(url, json=body, headers={"Content-Type": "application/json", "Accept": "application/json"})
+    resp = requests.post(url, json=body, headers={"Content-Type": "application/json", "Accept": "application/json"}, timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
     panel_data = resp.json()
     coverage = {}
@@ -75,18 +76,10 @@ def get_gene_panel_coverage(study: str, sample_ids: list[str]) -> dict[str, str 
 
 def get_gene_panel_genes(panel_id: str) -> set[int]:
     url = f"{CBIOPORTAL_API}/gene-panels/{panel_id}"
-    resp = requests.get(url, headers={"Accept": "application/json"})
+    resp = requests.get(url, headers={"Accept": "application/json"}, timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
     panel = resp.json()
     return {g["entrezGeneId"] for g in panel.get("genes", [])}
-
-
-def get_patient_ids(study: str, sample_ids: list[str]) -> dict[str, str]:
-    url = f"{CBIOPORTAL_API}/studies/{study}/samples"
-    resp = requests.get(url, params={"projection": "SUMMARY"}, headers={"Accept": "application/json"})
-    resp.raise_for_status()
-    all_samples = resp.json()
-    return {s["sampleId"]: s["patientId"] for s in all_samples if s["sampleId"] in set(sample_ids)}
 
 
 def sample_to_patient(sample_id: str) -> str:
@@ -119,22 +112,27 @@ def main():
     target_entrez = {ENTREZ_GENE_IDS[g] for g in gene_names}
     panel_gene_cache: dict[str, set[int]] = {}
 
-    samples_to_drop = set()
-    for sid, panel_id in coverage.items():
+    samples_to_keep = set()
+    for sid in sample_ids:
+        panel_id = coverage.get(sid)
         if panel_id is None:
-            samples_to_drop.add(sid)
             continue
         if panel_id == "WES":
+            samples_to_keep.add(sid)
             continue
         if panel_id not in panel_gene_cache:
             panel_gene_cache[panel_id] = get_gene_panel_genes(panel_id)
         panel_genes = panel_gene_cache[panel_id]
-        if not target_entrez.issubset(panel_genes):
-            samples_to_drop.add(sid)
+        if target_entrez.issubset(panel_genes):
+            samples_to_keep.add(sid)
+
+    not_in_coverage = set(sample_ids) - set(coverage)
+    if not_in_coverage:
+        log.warning("  %d samples had no gene-panel API response and will be dropped", len(not_in_coverage))
 
     before = len(labels)
-    labels = labels[~labels["sample_id"].isin(samples_to_drop)].copy()
-    log.info("Removed %d samples with incomplete gene panel coverage (%d -> %d)", before - len(labels), before, len(labels))
+    labels = labels[labels["sample_id"].isin(samples_to_keep)].copy()
+    log.info("Kept %d samples with verified gene panel coverage (%d -> %d)", len(labels), before, len(labels))
 
     labels["patient_id"] = labels["sample_id"].apply(sample_to_patient)
 
