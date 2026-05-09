@@ -18,7 +18,6 @@ import numpy as np
 import pandas as pd
 import torch
 from PIL import ImageFile
-from typing import Optional
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True  # don't crash on partial/truncated PNG tiles
 
@@ -200,25 +199,26 @@ def extract_slide_embedding(
     if not image_paths:
         return None
 
-    tile_out = run_inference_with_tile_encoder(
-        image_paths,
-        tile_encoder,
-        batch_size=batch_size,
-    )
+    with torch.no_grad():
+        tile_out = run_inference_with_tile_encoder(
+            image_paths,
+            tile_encoder,
+            batch_size=batch_size,
+        )
 
-    tile_embeds = tile_out["tile_embeds"]
-    coords = tile_out["coords"]
+        tile_embeds = tile_out["tile_embeds"]
+        coords = tile_out["coords"]
 
-    if tile_embeds is None or len(tile_embeds) == 0:
-        return None
+        if tile_embeds is None or len(tile_embeds) == 0:
+            return None
 
-    slide_out = run_inference_with_slide_encoder(
-        slide_encoder_model=slide_encoder,
-        tile_embeds=tile_embeds,
-        coords=coords,
-    )
+        slide_out = run_inference_with_slide_encoder(
+            slide_encoder_model=slide_encoder,
+            tile_embeds=tile_embeds,
+            coords=coords,
+        )
 
-    embedding = slide_out["last_layer_embed"].squeeze().cpu().numpy()
+        embedding = slide_out["last_layer_embed"].squeeze(0).cpu().numpy()
     return embedding
 
 def main():
@@ -353,6 +353,11 @@ def main():
             if patient_tile_dir.exists():
                 shutil.rmtree(patient_tile_dir)
             continue
+        except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
+            log.error(f"  GPU/runtime error during embedding for {patient_id}: {e} — skipping")
+            skipped_slides.append((patient_id, "gpu_or_runtime_error"))
+            optimize_memory(patient_id)
+            continue
         if embedding is None:
             log.warning("  Embedding extraction failed for %s", patient_id)
             skipped_slides.append((patient_id, "embedding_extraction_failed"))
@@ -368,7 +373,7 @@ def main():
             shutil.rmtree(patient_tile_dir)
 
         # Periodic memory cleanup
-        if (len(all_patient_ids) + 1) % 10 == 0:
+        if len(all_patient_ids) % 10 == 0:
             optimize_memory()
 
     # Log newly discovered blockers
