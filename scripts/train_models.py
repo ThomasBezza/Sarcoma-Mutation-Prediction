@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Trains 17 model types across 12 embedding types per gene, ranks by AUC,
-and prints the top 6 (model + embedding) combinations per gene."""
+"""Trains 15 model types across 12 reduction configs per gene, ranks by AUC,
+and prints the top-k (model + reduction) combinations per gene.
+
+Dimensionality reduction (PCA / UMAP) is performed inside each outer CV fold
+to prevent data leakage: the reducer is fit on the training split only, then
+used to transform both training and test splits."""
 
 import argparse
 import logging
@@ -12,6 +16,7 @@ import numpy as np
 import pandas as pd
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.decomposition import PCA
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import (
     AdaBoostClassifier,
@@ -29,14 +34,40 @@ from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.neural_network import MLPClassifier
-from sklearn.decomposition import PCA
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC, LinearSVC
 from sklearn.tree import DecisionTreeClassifier
+from sklearn.utils.class_weight import compute_sample_weight
+from umap import UMAP
 from xgboost import XGBClassifier
 
 warnings.filterwarnings("ignore")
+
+
+class _BalancedWeightMixin:
+    """Automatically computes balanced sample weights during fit().
+
+    Allows models that only accept sample_weight (not class_weight) to
+    participate in class-balanced training inside Pipeline + GridSearchCV
+    without requiring metadata routing.
+    """
+
+    def fit(self, X, y, sample_weight=None, **kwargs):
+        sw = compute_sample_weight("balanced", y)
+        return super().fit(X, y, sample_weight=sw, **kwargs)
+
+
+class BalancedGradientBoosting(_BalancedWeightMixin, GradientBoostingClassifier):
+    pass
+
+
+class BalancedAdaBoost(_BalancedWeightMixin, AdaBoostClassifier):
+    pass
+
+
+class BalancedGaussianNB(_BalancedWeightMixin, GaussianNB):
+    pass
 
 logging.basicConfig(
     level=logging.INFO,
@@ -46,10 +77,59 @@ log = logging.getLogger(__name__)
 
 GENES = ["NTRK3", "PIK3CA", "TP53"]
 
-EMBEDDING_TYPES = [
+REDUCTION_CONFIGS = [
     "pca_50", "pca_64", "pca_100", "pca_128", "pca_150", "pca_200",
     "umap_50", "umap_64", "umap_100", "umap_128", "umap_150", "umap_200",
 ]
+
+
+def parse_reduction_config(config: str) -> tuple[str, int]:
+    """Parse e.g. 'pca_50' into ('pca', 50)."""
+    method, dim_str = config.rsplit("_", 1)
+    return method, int(dim_str)
+
+
+def make_reducer(method: str, n_components: int, n_train: int, n_features: int):
+    """Create a reducer instance, clamping n_components to valid bounds."""
+    actual_n = min(n_components, n_train - 1, n_features)
+    if method == "pca":
+        return PCA(n_components=actual_n, random_state=42)
+    if method == "umap":
+        return UMAP(
+            n_components=actual_n,
+            random_state=42,
+            n_neighbors=min(15, n_train - 1),
+        )
+    raise ValueError(f"Unknown reduction method: {method}")
+
+
+def load_all_embeddings(emb_root: Path) -> dict[str, np.ndarray]:
+    """Load full-dimensional embeddings from all subdirectories under emb_root.
+
+    Reads consolidated all_slide_embeddings.csv files first, then falls back
+    to individual per-patient CSVs.  First occurrence wins if a patient
+    appears in multiple folders.
+    """
+    patient_vectors: dict[str, np.ndarray] = {}
+    for subdir in sorted(emb_root.iterdir()):
+        if not subdir.is_dir():
+            continue
+        consolidated = subdir / "all_slide_embeddings.csv"
+        if consolidated.exists():
+            df = pd.read_csv(consolidated)
+            feat_cols = [c for c in df.columns if c.startswith("dim_")]
+            for _, row in df.iterrows():
+                pid = row["patient_id"]
+                if pid not in patient_vectors:
+                    patient_vectors[pid] = row[feat_cols].values.astype(np.float32)
+        else:
+            for f in sorted(subdir.glob("TCGA-*_embedding.csv")):
+                pid = f.stem.replace("_embedding", "")
+                if pid not in patient_vectors:
+                    patient_vectors[pid] = (
+                        pd.read_csv(f, header=None).values.flatten().astype(np.float32)
+                    )
+    return patient_vectors
 
 
 def get_models_and_params():
@@ -110,7 +190,7 @@ def get_models_and_params():
             },
         ),
         "LDA": (
-            LinearDiscriminantAnalysis(solver="lsqr", shrinkage="auto"),
+            LinearDiscriminantAnalysis(solver="lsqr", shrinkage="auto", priors=[0.5, 0.5]),
             {},
         ),
         "LinearSVC": (
@@ -147,7 +227,7 @@ def get_models_and_params():
             },
         ),
         "GradientBoosting": (
-            GradientBoostingClassifier(random_state=42),
+            BalancedGradientBoosting(random_state=42),
             {
                 "clf__n_estimators": [100, 200],
                 "clf__learning_rate": [0.01, 0.1],
@@ -155,14 +235,14 @@ def get_models_and_params():
             },
         ),
         "AdaBoost": (
-            AdaBoostClassifier(random_state=42),
+            BalancedAdaBoost(random_state=42),
             {
                 "clf__n_estimators": [50, 100, 200],
                 "clf__learning_rate": [0.1, 0.5, 1.0],
             },
         ),
         "GaussianNB": (
-            GaussianNB(),
+            BalancedGaussianNB(),
             {
                 "clf__var_smoothing": [1e-9, 1e-7, 1e-5, 1e-3],
             },
@@ -184,64 +264,24 @@ def get_models_and_params():
     }
 
 
-RAW_EMB_SUBDIRS = ["NTRK3", "PIK3CA", "TP53", "TP53_WT"]
-
-
 def load_gene_data(
     gene: str,
-    emb_type: str,
-    reduced_dir: Path,
+    all_embeddings: dict[str, np.ndarray],
     labels_dir: Path,
 ) -> tuple[np.ndarray, np.ndarray, list[str]] | None:
-    """Load reduced embedding features and labels for a gene + embedding type."""
-    emb_path = reduced_dir / gene / emb_type / "all_slide_embeddings.csv"
-    if not emb_path.exists():
-        return None
-    emb_df = pd.read_csv(emb_path)
-
+    """Load full-dimensional embeddings and labels for a gene cohort."""
     labels_path = labels_dir / f"labels_{gene}.csv"
     if not labels_path.exists():
         return None
     labels_df = pd.read_csv(labels_path)[["patient_id", "label"]]
 
-    merged = labels_df.merge(emb_df, on="patient_id", how="inner")
-    if merged.empty:
+    matched = labels_df[labels_df["patient_id"].isin(all_embeddings)].reset_index(drop=True)
+    if matched.empty:
         return None
 
-    feat_cols = [c for c in merged.columns if c.startswith("dim_")]
-    X = merged[feat_cols].values.astype(np.float32)
-    y = merged["label"].values.astype(int)
-    pids = merged["patient_id"].tolist()
-    return X, y, pids
-
-
-def load_gene_data_raw(
-    gene: str,
-    raw_dir: Path,
-    labels_dir: Path,
-) -> tuple[np.ndarray, np.ndarray, list[str]] | None:
-    frames = []
-    for subdir in RAW_EMB_SUBDIRS:
-        p = raw_dir / subdir / "all_slide_embeddings.csv"
-        if p.exists():
-            frames.append(pd.read_csv(p))
-    if not frames:
-        return None
-    emb_df = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["patient_id"])
-
-    labels_path = labels_dir / f"labels_{gene}.csv"
-    if not labels_path.exists():
-        return None
-    labels_df = pd.read_csv(labels_path)[["patient_id", "label"]]
-
-    merged = labels_df.merge(emb_df, on="patient_id", how="inner")
-    if merged.empty:
-        return None
-
-    feat_cols = [c for c in merged.columns if c.startswith("dim_")]
-    X = merged[feat_cols].values.astype(np.float32)
-    y = merged["label"].values.astype(int)
-    pids = merged["patient_id"].tolist()
+    pids = matched["patient_id"].tolist()
+    X = np.array([all_embeddings[p] for p in pids], dtype=np.float32)
+    y = matched["label"].values.astype(int)
     return X, y, pids
 
 
@@ -251,27 +291,35 @@ def evaluate_model(
     param_grid: dict,
     X: np.ndarray,
     y: np.ndarray,
+    reduction_method: str,
+    reduction_dim: int,
     outer_cv: StratifiedKFold,
     inner_cv: StratifiedKFold,
-    n_pca: int | None = None,
 ) -> dict:
-    """Run nested CV for one model. Returns aggregated AUC metrics."""
+    """Run nested CV with per-fold dimensionality reduction.
+
+    The reducer is fit on the outer training split only, then used to
+    transform both training and test splits -- avoiding leakage from
+    pre-computed whole-cohort reductions.
+    """
     fold_aucs = []
 
     for train_idx, test_idx in outer_cv.split(X, y):
         X_train, X_test = X[train_idx], X[test_idx]
         y_train, y_test = y[train_idx], y[test_idx]
 
-        steps = [("scaler", StandardScaler())]
-        if n_pca is not None:
-            inner_train_n = X_train.shape[0] * 4 // 5
-            safe_n = min(n_pca, X_train.shape[1], inner_train_n - 1)
-            steps.append(("pca", PCA(n_components=safe_n)))
-        steps.append(("clf", clone(estimator)))
-        pipe = Pipeline(steps)
+        reducer = make_reducer(reduction_method, reduction_dim, len(X_train), X_train.shape[1])
+        X_train_r = reducer.fit_transform(X_train)
+        X_test_r = reducer.transform(X_test)
+
+        pipe = Pipeline([
+            ("scaler", StandardScaler()),
+            ("clf", clone(estimator)),
+        ])
 
         if model_name == "XGBoost":
-            neg, pos = Counter(y_train)[0], Counter(y_train)[1]
+            counts = Counter(y_train)
+            neg, pos = counts.get(0, 0), counts.get(1, 0)
             spw = neg / pos if pos > 0 else 1.0
             pipe.set_params(clf__scale_pos_weight=spw)
 
@@ -284,13 +332,13 @@ def evaluate_model(
                 n_jobs=-1,
                 refit=True,
             )
-            grid.fit(X_train, y_train)
+            grid.fit(X_train_r, y_train)
             best_pipe = grid
         else:
-            pipe.fit(X_train, y_train)
+            pipe.fit(X_train_r, y_train)
             best_pipe = pipe
 
-        y_prob = best_pipe.predict_proba(X_test)[:, 1]
+        y_prob = best_pipe.predict_proba(X_test_r)[:, 1]
         fold_aucs.append(roc_auc_score(y_test, y_prob))
 
     return {
@@ -301,31 +349,36 @@ def evaluate_model(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Classical ML sweep on reduced embeddings with nested stratified 5-fold CV"
+        description="Classical ML sweep on slide embeddings with nested stratified 5-fold CV"
     )
     parser.add_argument(
-        "--reduced-dir",
-        default="data/processed/reduced_embeddings",
+        "--embeddings-dir",
+        default="data/processed/embeddings_task3_using_LongNet",
+        help="Root directory containing full-dimensional slide embeddings",
     )
     parser.add_argument("--labels-dir", default="data/labels")
     parser.add_argument("--genes", default=",".join(GENES))
-    parser.add_argument("--embeddings", default=",".join(EMBEDDING_TYPES))
+    parser.add_argument(
+        "--reductions",
+        default=",".join(REDUCTION_CONFIGS),
+        help="Comma-separated reduction configs, e.g. pca_50,umap_64",
+    )
     parser.add_argument("--top-k", type=int, default=6)
-    parser.add_argument("--raw-embeddings-dir", default=None)
-    parser.add_argument("--pca-dims", default=None)
     args = parser.parse_args()
 
-    reduced_dir = Path(args.reduced_dir)
+    embeddings_dir = Path(args.embeddings_dir)
     labels_dir = Path(args.labels_dir)
     genes = [g.strip() for g in args.genes.split(",")]
-    emb_types = [e.strip() for e in args.embeddings.split(",")]
+    reduction_configs = [r.strip() for r in args.reductions.split(",")]
     top_k = args.top_k
-    raw_embeddings_dir = Path(args.raw_embeddings_dir) if args.raw_embeddings_dir else None
-    pca_dims = [int(d.strip()) for d in args.pca_dims.split(",")] if args.pca_dims else []
 
     outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    inner_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    inner_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=123)
     models_and_params = get_models_and_params()
+
+    log.info("Loading full-dimensional embeddings from %s ...", embeddings_dir)
+    all_embeddings = load_all_embeddings(embeddings_dir)
+    log.info("  Loaded embeddings for %d unique patients", len(all_embeddings))
 
     all_results = []
 
@@ -334,53 +387,48 @@ def main():
         log.info("Gene: %s", gene)
         log.info("=" * 60)
 
-        if raw_embeddings_dir is not None:
-            iter_emb_types = [("raw", None)]
-        else:
-            iter_emb_types = [(et, et) for et in emb_types]
+        data = load_gene_data(gene, all_embeddings, labels_dir)
+        if data is None:
+            log.warning("  No data for %s — skipping", gene)
+            continue
 
-        for emb_label, emb_type in iter_emb_types:
-            if raw_embeddings_dir is not None:
-                data = load_gene_data_raw(gene, raw_embeddings_dir, labels_dir)
-            else:
-                data = load_gene_data(gene, emb_type, reduced_dir, labels_dir)
+        X, y, pids = data
+        n_pos, n_neg = int(y.sum()), len(y) - int(y.sum())
+        log.info("  %d samples (%d pos, %d neg), %d full-dim features",
+                 len(y), n_pos, n_neg, X.shape[1])
 
-            if data is None:
-                log.warning("  [%s] No data for %s — skipping", emb_label, gene)
+        for config in reduction_configs:
+            method, dim = parse_reduction_config(config)
+
+            if dim >= len(y):
+                log.warning("  [%s] Skipping — need >%d samples, have %d",
+                            config, dim, len(y))
                 continue
 
-            X, y, pids = data
-            n_pos, n_neg = int(y.sum()), len(y) - int(y.sum())
+            log.info("  [%s] Reducing to %d dims via %s (fit inside each fold)",
+                     config, dim, method.upper())
 
-            pca_sweep = pca_dims if pca_dims else [None]
-
-            for n_pca in pca_sweep:
-                label = f"{emb_label}_pca{n_pca}" if n_pca is not None else emb_label
-                log.info("  [%s] %d samples (%d pos, %d neg), %d features",
-                         label, len(y), n_pos, n_neg, X.shape[1])
-
-                for model_name, (estimator, param_grid) in models_and_params.items():
-                    try:
-                        metrics = evaluate_model(
-                            model_name, estimator, param_grid,
-                            X, y, outer_cv, inner_cv,
-                            n_pca=n_pca,
-                        )
-                        all_results.append({
-                            "gene": gene,
-                            "embedding": label,
-                            "model": model_name,
-                            **metrics,
-                        })
-                        log.info("    %s: AUC=%.4f (+/-%.4f)",
-                                 model_name, metrics["mean_auc"], metrics["std_auc"])
-                    except Exception as e:
-                        log.error("    %s failed: %s", model_name, e)
+            for model_name, (estimator, param_grid) in models_and_params.items():
+                try:
+                    metrics = evaluate_model(
+                        model_name, estimator, param_grid,
+                        X, y, method, dim, outer_cv, inner_cv,
+                    )
+                    all_results.append({
+                        "gene": gene,
+                        "reduction": config,
+                        "model": model_name,
+                        **metrics,
+                    })
+                    log.info("    %s: AUC=%.4f (+/-%.4f)",
+                             model_name, metrics["mean_auc"], metrics["std_auc"])
+                except Exception as e:
+                    log.error("    %s failed: %s", model_name, e)
 
     results_df = pd.DataFrame(all_results)
 
     log.info("\n" + "=" * 60)
-    log.info("TOP %d (MODEL + EMBEDDING) PER GENE (by mean AUC)", top_k)
+    log.info("TOP %d (MODEL + REDUCTION) PER GENE (by mean AUC)", top_k)
     log.info("=" * 60)
     for gene in genes:
         gene_df = results_df[results_df["gene"] == gene].dropna(subset=["mean_auc"])
@@ -390,7 +438,7 @@ def main():
         log.info("\n  %s:", gene)
         for rank, (_, row) in enumerate(top.iterrows(), 1):
             log.info("    #%d  %-22s  %-12s  AUC=%.4f (+/-%.4f)",
-                     rank, row["model"], row["embedding"],
+                     rank, row["model"], row["reduction"],
                      row["mean_auc"], row["std_auc"])
 
     log.info("\nDone.")

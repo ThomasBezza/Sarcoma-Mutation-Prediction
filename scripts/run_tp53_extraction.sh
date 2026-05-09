@@ -27,7 +27,10 @@ for node in ast.walk(tree):
     if isinstance(node, ast.Assign):
         for t in node.targets:
             if isinstance(t, ast.Name) and t.id == "KNOWN_BLOCKERS":
-                blockers = {elt.s for elt in node.value.elts}
+                for elt in node.value.elts:
+                    val = getattr(elt, "value", None) or getattr(elt, "s", None)
+                    if val is not None:
+                        blockers.add(val)
 completed = {f.stem.replace("_embedding","") for f in Path(emb_dir).glob("*_embedding.csv")}
 df = pd.read_csv(norm)
 remaining = df[~df["patient_id"].isin(completed) & ~df["patient_id"].isin(blockers)].copy()
@@ -70,13 +73,18 @@ for node in ast.walk(tree):
     if isinstance(node, ast.Assign):
         for t in node.targets:
             if isinstance(t, ast.Name) and t.id == "KNOWN_BLOCKERS":
-                blockers = {elt.s for elt in node.value.elts}
+                for elt in node.value.elts:
+                    val = getattr(elt, "value", None) or getattr(elt, "s", None)
+                    if val is not None:
+                        blockers.add(val)
 completed = {f.stem.replace("_embedding","") for f in Path(emb_dir).glob("*_embedding.csv")}
 freed = 0
-for d in Path(tile_dir).iterdir():
-    if d.is_dir() and d.name in (blockers | completed):
-        freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
-        shutil.rmtree(d)
+td = Path(tile_dir)
+if td.is_dir():
+    for d in td.iterdir():
+        if d.is_dir() and d.name in (blockers | completed):
+            freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+            shutil.rmtree(d)
 print(f"Freed {freed/1024**3:.1f}GB")
 EOF
     fi
