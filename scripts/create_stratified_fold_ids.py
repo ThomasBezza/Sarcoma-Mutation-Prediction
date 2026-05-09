@@ -45,7 +45,9 @@ def create_stratified_folds(data_path, core_gene_sets = ['TP53', 'PIK3CA', 'NTRK
         rows.append({'patient_id': p_id, 'bucket': bucket})
 
     df_master = pd.DataFrame(rows)
-    
+
+    df_master['bucket'] = df_master['bucket'].replace('NTRK3_PIK3CA_TP53', 'PIK3CA_TP53')
+
     print('for example, \"NTRK3_TP53\" means the set of all patients who are positive for NTRK3 and positive for TP53 but negative for PIK3CA')
     print(df_master['bucket'].value_counts())
 
