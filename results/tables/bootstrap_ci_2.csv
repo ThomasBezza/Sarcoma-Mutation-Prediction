@@ -1,0 +1,4 @@
+gene  , model    , reduction, n_samples, n_pos, n_neg, auc   , ci_lower, ci_upper
+NTRK3 , LinearSVC, umap_150 ,       234,    39,   195, 0.6697,   0.5777,   0.7668
+PIK3CA, SGD      , pca_64   ,       234,    27,   207, 0.6779,   0.5594,   0.7911
+TP53  , LDA      , pca_50   ,       353,   214,   139, 0.6655,   0.6092,   0.7206
