@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 import torch
 from PIL import ImageFile
+import timm
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True  # don't crash on partial/truncated PNG tiles
 
@@ -275,7 +276,10 @@ def main():
     log.info("Loading Prov-GigaPath tile and slide encoders...")
     from gigapath.pipeline import load_tile_slide_encoder
 
-    tile_encoder, slide_encoder = load_tile_slide_encoder(global_pool=True)
+    tile_encoder = timm.create_model("hf_hub:prov-gigapath/prov-gigapath", pretrained=True)
+    tile_encoder = tile_encoder.eval().cuda()
+    slide_encoder = None  # Not needed for AbMIL
+    log.info("Loaded tile encoder only (skipped LongNet slide encoder)")
 
     all_embeddings = []
     all_patient_ids = []
@@ -285,7 +289,7 @@ def main():
         patient_id = row["patient_id"]
         file_name = row["filename"]
         gdc_id = row["id"]
-        slide_path = str(wsi_dir / gdc_id / file_name)
+        slide_path = str(wsi_dir / file_name)
 
         # Check if slide is a known blocker
         if patient_id in KNOWN_BLOCKERS:
@@ -346,16 +350,31 @@ def main():
             optimize_memory(patient_id)
 
         try:
-            embedding = extract_slide_embedding(image_paths, tile_encoder, slide_encoder, args.batch_size)
-        except OSError as e:
-            log.error(f"  OSError during embedding for {patient_id}: {e} — deleting tile cache and skipping")
-            skipped_slides.append((patient_id, "truncated_tile_ioerror"))
-            if patient_tile_dir.exists():
-                shutil.rmtree(patient_tile_dir)
-            continue
+            from gigapath.pipeline import run_inference_with_tile_encoder
+            with torch.no_grad():
+                tile_out = run_inference_with_tile_encoder(
+                    image_paths,
+                    tile_encoder,
+                    batch_size=args.batch_size,
+                )
+                tile_embeds = tile_out["tile_embeds"]
+                coords = tile_out["coords"]
+
+                if tile_embeds is None or len(tile_embeds) == 0:
+                    log.warning("  No tile embeddings for %s", patient_id)
+                    skipped_slides.append((patient_id, "no_tile_embeddings"))
+                    continue
+
+                tile_emb_path = output_dir / f"{patient_id}_tile_embeds.pt"
+                coord_path = output_dir / f"{patient_id}_coords.pt"
+                torch.save(tile_embeds.cpu(), tile_emb_path)
+                torch.save(coords.cpu(), coord_path)
+                log.info("  Saved %d tile embeddings (%d dim) to %s",
+                         tile_embeds.shape[0], tile_embeds.shape[1], tile_emb_path)
+                embedding = tile_embeds.mean(dim=0).cpu().numpy()
         except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
-            log.error(f"  GPU/runtime error during embedding for {patient_id}: {e} — skipping")
-            skipped_slides.append((patient_id, "gpu_or_runtime_error"))
+            log.error(f"  GPU error for {patient_id}: {e}")
+            skipped_slides.append((patient_id, "gpu_error"))
             optimize_memory(patient_id)
             continue
         if embedding is None:
