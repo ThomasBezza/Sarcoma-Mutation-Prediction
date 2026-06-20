@@ -135,4 +135,5 @@ data/raw/tcga_luad_wsi/*.csv
 data/.DS_Store
 data/raw/.DS_Store
 
-.vscode/
+.vscode/data/raw/
+data/processed/
