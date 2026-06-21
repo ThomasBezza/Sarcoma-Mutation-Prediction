@@ -1,0 +1,83 @@
+[
+  {
+    "gene": "TP53",
+    "model": "AbMIL",
+    "auc": 0.6385,
+    "ci_lower": 0.5886,
+    "ci_upper": 0.6918,
+    "n_samples": 448,
+    "n_pos": 237
+  },
+  {
+    "gene": "TP53",
+    "model": "CLAM-SB",
+    "auc": 0.6301,
+    "ci_lower": 0.578,
+    "ci_upper": 0.681,
+    "n_samples": 448,
+    "n_pos": 237
+  },
+  {
+    "gene": "TP53",
+    "model": "TransMIL",
+    "auc": 0.5795,
+    "ci_lower": 0.5219,
+    "ci_upper": 0.6314,
+    "n_samples": 448,
+    "n_pos": 237
+  },
+  {
+    "gene": "PIK3CA",
+    "model": "AbMIL",
+    "auc": 0.5554,
+    "ci_lower": 0.4233,
+    "ci_upper": 0.6931,
+    "n_samples": 448,
+    "n_pos": 25
+  },
+  {
+    "gene": "PIK3CA",
+    "model": "CLAM-SB",
+    "auc": 0.5158,
+    "ci_lower": 0.3977,
+    "ci_upper": 0.6274,
+    "n_samples": 448,
+    "n_pos": 25
+  },
+  {
+    "gene": "PIK3CA",
+    "model": "TransMIL",
+    "auc": 0.4579,
+    "ci_lower": 0.3294,
+    "ci_upper": 0.5828,
+    "n_samples": 448,
+    "n_pos": 25
+  },
+  {
+    "gene": "NTRK3",
+    "model": "AbMIL",
+    "auc": 0.4448,
+    "ci_lower": 0.3472,
+    "ci_upper": 0.5466,
+    "n_samples": 448,
+    "n_pos": 38
+  },
+  {
+    "gene": "NTRK3",
+    "model": "CLAM-SB",
+    "auc": 0.4603,
+    "ci_lower": 0.3581,
+    "ci_upper": 0.5587,
+    "n_samples": 448,
+    "n_pos": 38
+  },
+  {
+    "gene": "NTRK3",
+    "model": "TransMIL",
+    "auc": 0.4709,
+    "ci_lower": 0.366,
+    "ci_upper": 0.5734,
+    "n_samples": 448,
+    "n_pos": 38
+  }
+]
