@@ -206,6 +206,16 @@ def main():
 
             auc,cl,ch=bootstrap_auc(oof_l,oof_p)
             print(f"\n  >> {mname} → AUC={auc:.4f} (95% CI: {cl:.4f}–{ch:.4f})")
+            # Save per-patient OOF predictions for DeLong test
+            oof_df = pd.DataFrame({
+                "patient_id": sids,
+                "true_label": oof_l.astype(int),
+                "pred_prob": oof_p
+            })
+            oof_path = f"results/oof_predictions/{gene}_{mname.replace('-','_')}_oof.csv"
+            os.makedirs("results/oof_predictions", exist_ok=True)
+            oof_df.to_csv(oof_path, index=False)
+            print(f"  Saved OOF predictions: {oof_path}")
             results.append({"gene":gene,"model":mname,"auc":round(auc,4),"ci_lower":round(cl,4),"ci_upper":round(ch,4),"n":len(sids),"n_pos":npos})
 
     os.makedirs("results",exist_ok=True)
