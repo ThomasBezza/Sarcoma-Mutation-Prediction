@@ -107,12 +107,20 @@ def load_gene_data(
     gene: str,
     all_embeddings: dict[str, np.ndarray],
     labels_dir: Path,
+    tile_embeds_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[str]] | None:
     labels_path = labels_dir / f"labels_{gene}.csv"
     if not labels_path.exists():
         return None
     labels_df = pd.read_csv(labels_path)[["patient_id", "label"]]
     matched = labels_df[labels_df["patient_id"].isin(all_embeddings)].reset_index(drop=True)
+    if tile_embeds_dir is not None:
+        # Restrict to the same cohort the MIL baselines use (patients with a
+        # tile-embedding file), so the DeLong pairing is patient-for-patient.
+        has_tiles = matched["patient_id"].apply(
+            lambda p: (tile_embeds_dir / f"{p}_tile_embeds.pt").exists()
+        )
+        matched = matched[has_tiles].reset_index(drop=True)
     if matched.empty:
         return None
     pids = matched["patient_id"].tolist()
@@ -199,7 +207,9 @@ def collect_oof_predictions(
     outer_cv: StratifiedKFold,
     inner_cv: StratifiedKFold,
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    y_true_all, y_prob_all = [], []
+    """Return per-sample out-of-fold (y_true, y_prob) aligned to X order."""
+    oof_true = np.full(len(y), np.nan)
+    oof_prob = np.full(len(y), np.nan)
 
     try:
         for train_idx, test_idx in outer_cv.split(X, y):
@@ -225,14 +235,14 @@ def collect_oof_predictions(
                 pipe.fit(X_train_r, y_train)
                 best = pipe
 
-            y_prob_all.extend(best.predict_proba(X_test_r)[:, 1].tolist())
-            y_true_all.extend(y_test.tolist())
+            oof_prob[test_idx] = best.predict_proba(X_test_r)[:, 1]
+            oof_true[test_idx] = y_test
 
     except Exception as e:
         log.warning("  %s / %s_%d failed: %s", model_name, reduction_method, reduction_dim, e)
         return None
 
-    return np.array(y_true_all), np.array(y_prob_all)
+    return oof_true, oof_prob
 
 
 def bootstrap_auc(
@@ -272,6 +282,17 @@ def main():
         "--output-dir", default="results/tables",
         help="Directory to save the bootstrap CI CSV",
     )
+    parser.add_argument(
+        "--dump-oof", action="store_true",
+        help="Save per-patient OOF predictions for the best combo (for DeLong)",
+    )
+    parser.add_argument("--oof-dir", default="results/oof_predictions",
+                        help="Directory for per-patient OOF prediction CSVs")
+    parser.add_argument(
+        "--restrict-to-tile-embeds", default=None,
+        help="Tile-embedding dir; restrict cohort to patients with tile embeddings "
+             "(matches the MIL baseline cohort for a fair comparison)",
+    )
     args = parser.parse_args()
 
     embeddings_dir = Path(args.embeddings_dir)
@@ -280,6 +301,8 @@ def main():
     reduction_configs = [r.strip() for r in args.reductions.split(",")]
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    tile_embeds_dir = Path(args.restrict_to_tile_embeds) if args.restrict_to_tile_embeds else None
+    oof_dir = Path(args.oof_dir)
 
     outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     inner_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=123)
@@ -296,7 +319,7 @@ def main():
         log.info("Gene: %s", gene)
         log.info("=" * 60)
 
-        data = load_gene_data(gene, all_embeddings, labels_dir)
+        data = load_gene_data(gene, all_embeddings, labels_dir, tile_embeds_dir)
         if data is None:
             log.warning("  No data for %s — skipping", gene)
             continue
@@ -340,6 +363,16 @@ def main():
 
         best_model, best_config = best_key
         y_true_oof, y_prob_oof = best_oof
+
+        if args.dump_oof:
+            oof_dir.mkdir(parents=True, exist_ok=True)
+            oof_path = oof_dir / f"{gene}_LongNet_oof.csv"
+            pd.DataFrame({
+                "patient_id": pids,
+                "true_label": y_true_oof.astype(int),
+                "pred_prob": y_prob_oof,
+            }).to_csv(oof_path, index=False)
+            log.info("  Saved per-patient OOF to %s", oof_path)
 
         log.info("")
         log.info("  Best: %s + %s (pooled OOF AUC=%.4f)", best_model, best_config, best_auc)
