@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Consolidated AUC comparison across methods from per-patient OOF CSVs in
-``results/oof/`` ({method}_{gene}_oof.csv). Per gene: each method's pooled OOF
-AUC + 95% bootstrap CI, and pairwise DeLong tests (paired on shared patients).
+``results/oof_predictions/`` ({gene}_{Method}_oof.csv with columns
+patient_id, true_label, pred_prob). Per gene: each method's pooled OOF AUC +
+95% bootstrap CI, and pairwise DeLong tests (paired on shared patients).
 DeLong follows Sun & Xu (2014)."""
 
 import argparse
@@ -14,13 +15,14 @@ from scipy import stats
 from sklearn.metrics import roc_auc_score
 
 GENES = ["TP53", "PIK3CA", "NTRK3"]
-# Preferred display order; any method with OOF files present is included.
-METHOD_ORDER = ["longnet", "abmil", "clam", "transmil"]
+# File token (as used in {gene}_{token}_oof.csv) -> display label.
+# Display/iteration order; any method with OOF files present is included.
+METHOD_ORDER = ["LongNet", "AbMIL", "CLAM_SB", "TransMIL"]
 METHOD_LABELS = {
-    "longnet": "LongNet + classical",
-    "abmil": "AbMIL (gated)",
-    "clam": "CLAM-SB",
-    "transmil": "TransMIL",
+    "LongNet": "LongNet + classical",
+    "AbMIL": "AbMIL (gated)",
+    "CLAM_SB": "CLAM-SB",
+    "TransMIL": "TransMIL",
 }
 
 
@@ -111,16 +113,18 @@ def bootstrap_ci(y_true, y_prob, n_bootstrap=1000, seed=0):
 
 
 def load_oof(oof_dir, method, gene):
-    path = Path(oof_dir) / f"{method}_{gene}_oof.csv"
+    path = Path(oof_dir) / f"{gene}_{method}_oof.csv"
     if not path.exists():
         return None
-    df = pd.read_csv(path).dropna(subset=["prob"])
-    return df
+    df = pd.read_csv(path)
+    # Normalise column names: accept (true_label, pred_prob) or (label, prob).
+    df = df.rename(columns={"true_label": "label", "pred_prob": "prob"})
+    return df.dropna(subset=["prob"])
 
 
 def main():
     parser = argparse.ArgumentParser(description="Compare method AUCs (bootstrap CI + DeLong)")
-    parser.add_argument("--oof-dir", default="results/oof")
+    parser.add_argument("--oof-dir", default="results/oof_predictions")
     parser.add_argument("--genes", default=",".join(GENES))
     parser.add_argument("--n-bootstrap", type=int, default=1000)
     parser.add_argument("--output", default="results/tables/auc_comparison.csv")
