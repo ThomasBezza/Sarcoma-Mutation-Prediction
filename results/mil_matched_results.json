@@ -2,17 +2,17 @@
   {
     "gene": "TP53",
     "model": "AbMIL",
-    "auc": 0.7281,
-    "ci_lower": 0.6753,
-    "ci_upper": 0.7832,
+    "auc": 0.7114,
+    "ci_lower": 0.655,
+    "ci_upper": 0.7697,
     "n": 343,
     "n_pos": 214
   },
   {
     "gene": "TP53",
     "model": "CLAM-SB",
-    "auc": 0.7183,
-    "ci_lower": 0.6643,
+    "auc": 0.7141,
+    "ci_lower": 0.6592,
     "ci_upper": 0.7727,
     "n": 343,
     "n_pos": 214
@@ -20,63 +20,63 @@
   {
     "gene": "TP53",
     "model": "TransMIL",
-    "auc": 0.5123,
-    "ci_lower": 0.4438,
-    "ci_upper": 0.5779,
+    "auc": 0.4995,
+    "ci_lower": 0.4344,
+    "ci_upper": 0.5654,
     "n": 343,
     "n_pos": 214
   },
   {
     "gene": "NTRK3",
     "model": "AbMIL",
-    "auc": 0.4922,
-    "ci_lower": 0.3822,
-    "ci_upper": 0.5895,
+    "auc": 0.4806,
+    "ci_lower": 0.3786,
+    "ci_upper": 0.5847,
     "n": 234,
     "n_pos": 39
   },
   {
     "gene": "NTRK3",
     "model": "CLAM-SB",
-    "auc": 0.4772,
-    "ci_lower": 0.3767,
-    "ci_upper": 0.5829,
+    "auc": 0.512,
+    "ci_lower": 0.4143,
+    "ci_upper": 0.6059,
     "n": 234,
     "n_pos": 39
   },
   {
     "gene": "NTRK3",
     "model": "TransMIL",
-    "auc": 0.4864,
-    "ci_lower": 0.3982,
-    "ci_upper": 0.5779,
+    "auc": 0.5083,
+    "ci_lower": 0.4087,
+    "ci_upper": 0.604,
     "n": 234,
     "n_pos": 39
   },
   {
     "gene": "PIK3CA",
     "model": "AbMIL",
-    "auc": 0.6418,
-    "ci_lower": 0.5165,
-    "ci_upper": 0.7649,
+    "auc": 0.6345,
+    "ci_lower": 0.5327,
+    "ci_upper": 0.741,
     "n": 234,
     "n_pos": 27
   },
   {
     "gene": "PIK3CA",
     "model": "CLAM-SB",
-    "auc": 0.6586,
-    "ci_lower": 0.546,
-    "ci_upper": 0.7686,
+    "auc": 0.6164,
+    "ci_lower": 0.4882,
+    "ci_upper": 0.7384,
     "n": 234,
     "n_pos": 27
   },
   {
     "gene": "PIK3CA",
     "model": "TransMIL",
-    "auc": 0.5233,
-    "ci_lower": 0.4093,
-    "ci_upper": 0.6411,
+    "auc": 0.5488,
+    "ci_lower": 0.4301,
+    "ci_upper": 0.6768,
     "n": 234,
     "n_pos": 27
   }
