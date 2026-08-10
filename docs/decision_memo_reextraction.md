@@ -206,6 +206,22 @@ linear and n^1.5. At 181 µm the ablation alone is 14–25 h, not 3–5 h.
 14–25 h ablation.** Total pipeline to a result is roughly 4–5 days of L4 time.
 222 µm halves that to ~42 h + 9–14 h if the clock tightens.
 
+### Correction (pre-flight, 10 Aug): extraction is ~39.5 h, not 63 h
+
+The 63 h figure priced all 462 surveyed slides. The actual cohort — the union of
+the three matched gene label files after excluding the nine — is **335 slides**
+(the union equals TP53's 335, since NTRK3 and PIK3CA are subsets). The ~127
+surveyed slides outside any cohort do not need extracting.
+
+Manifest `data/manifests/reextraction_181um.csv`: 335 slides, 1,644,286 tiles at
+181 µm, median bag 4,142, max 17,382 — under the 22,528 cap, so **no slide is
+capped and density is uniformly 181 µm**. Estimated **39.5 h**.
+
+Also fixed in pre-flight: `--stride-um` was converted to an *integer* number of
+tiles, so 181 µm silently became 128 µm for 411 of 462 slides — a denser,
+non-uniform sample costing ~126 h. The lattice now supports fractional steps.
+Verified: every stride reaches its requested density, and 0/462 slides cap.
+
 ### The 9 no-mpp slides: exclude, do not assume
 
 All nine are `TCGA-05-*`, all Aperio, and **all have exactly 10000 px on their

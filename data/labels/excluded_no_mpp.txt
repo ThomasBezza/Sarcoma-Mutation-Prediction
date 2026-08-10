@@ -1,0 +1,15 @@
+# Slides excluded from the cohort: no resolution metadata.
+# All are TCGA-05-*, Aperio, with exactly 10000 px on the long axis and
+# tiff.ResolutionUnit but no openslide.mpp-x, no aperio.AppMag and no
+# objective power. They are downscaled derivatives, not original scans, so
+# their microns-per-pixel is unverifiable and they cannot be placed at the
+# 0.5 um/px scale Prov-GigaPath expects. Excluded 2026-08-10.
+TCGA-05-4384
+TCGA-05-4390
+TCGA-05-4410
+TCGA-05-4425
+TCGA-05-5423
+TCGA-05-5425
+TCGA-05-5428
+TCGA-05-5429
+TCGA-05-5715
