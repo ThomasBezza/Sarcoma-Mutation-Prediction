@@ -172,6 +172,65 @@ thesis.
   cohort mode (0.252) or exclude and log; it needs deciding in code, not at
   runtime.
 
+## Cohort-wide mask survey (10 Aug) — supersedes the pilot's cost figures
+
+GPU-free pass over all 471 slides, thumbnails only
+(`scripts/survey_tissue_masks.py`, results in `logs/cohort_tissue_survey.csv`).
+462 slides surveyed, 9 errored (below).
+
+**The pilot over-priced the run.** Its 12 slides were sampled across the size
+distribution, which over-weighted large slides: pilot median 13,876 tiles at
+128 µm against a **cohort median of 10,226**, mean 11,359. The cap is confirmed
+though — `TCGA-J2-8192` at **44,267** is the cohort maximum, and the survey
+reproduced the pilot's count for it exactly, so the mask path is deterministic.
+
+Tiles at 128 µm across 462 patients: p0 128 · p5 1,460 · p25 4,084 ·
+**p50 10,226** · p75 17,075 · p95 25,239 · p100 44,267.
+
+### Re-priced, cohort-wide
+
+| stride | cap needed | median bag | extract | ablation (linear → n^1.5) |
+|---|---|---|---|---|
+| 128 µm | 45,056 | 10,226 | **126.0 h** | 27 → 71 h |
+| 158 µm | 29,696 | 6,711 | 82.7 h | 18 → 37 h |
+| **181 µm** | **22,528** | **5,114** | **63.0 h** | 14 → 25 h |
+| 222 µm | 15,360 | 3,399 | 41.9 h | 9 → 14 h |
+| 256 µm | 11,264 | 2,556 | 31.5 h | 7 → 9 h |
+
+**The ablation estimate must be re-priced too.** The 3–5 h figure assumed
+2048-tile bags. LongNet inference scales at least linearly in sequence length,
+and dilated attention has segment-level quadratic terms, so the table brackets
+linear and n^1.5. At 181 µm the ablation alone is 14–25 h, not 3–5 h.
+
+**Recommendation stands at 181 µm, now at ~63 h extraction (2.6 days) plus
+14–25 h ablation.** Total pipeline to a result is roughly 4–5 days of L4 time.
+222 µm halves that to ~42 h + 9–14 h if the clock tightens.
+
+### The 9 no-mpp slides: exclude, do not assume
+
+All nine are `TCGA-05-*`, all Aperio, and **all have exactly 10000 px on their
+long axis** — 10000×9419, 6745×10000, 10000×4617, and so on. They carry
+`tiff.ResolutionUnit: inch` but no `mpp`, no `AppMag`, no objective power.
+
+That shape is the tell: these are **downscaled derivatives, not original scans**.
+Assuming the cohort mode of 0.252 µm/px would be wrong for exactly the slides
+where resolution is unknown, and it would silently place them at the wrong
+physical scale — the same class of defect as Defect 2, reintroduced by hand.
+
+**Recommend excluding all nine and logging them.** Cohort impact:
+
+| gene | current n | affected | of which positive |
+|---|---|---|---|
+| TP53 | 343 | 8 | 5 |
+| NTRK3 | 234 | 5 | 1 |
+| PIK3CA | 234 | 5 | 0 |
+
+So TP53 drops 343 → 335 and the rarer genes 234 → 229. NTRK3 loses 1 of 39
+positives; PIK3CA loses none. Acceptable, and honest.
+
+Note `TCGA-05-5425` is among them — it is one of the five committed attention
+heatmaps, which were therefore generated at an unknown physical scale.
+
 ## The tile budget — a decision, not an inherited constant
 
 2048 was never chosen on statistical grounds; it was a memory and time limit.
