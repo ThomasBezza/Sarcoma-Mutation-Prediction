@@ -111,16 +111,27 @@ def tissue_mask(slide, grid_w, grid_h, read_px):
     return arr[np.ix_(yi, xi)].mean(axis=2) < 225.0
 
 
-def select(mask, method, stride_tiles, max_tiles, rng):
+def select(mask, method, step, max_tiles, rng):
     """Grid positions to read, in mask index space.
 
-    stride_tiles implements fixed density: take every stride_tiles-th position
-    along each axis. max_tiles is a memory cap applied afterwards by coarsening
-    uniformly, which preserves spatial representativeness.
+    `step` is the sampling pitch in TILE UNITS and may be fractional: a 181 um
+    stride over 128 um tiles is a step of 1.414. Slicing with `mask[::k, ::k]`
+    would force k to an integer, so only multiples of 128 um would be reachable
+    and any stride between 128 and 192 would silently collapse to 128 -- giving
+    a denser, non-uniform sample than requested. Building an explicit lattice
+    and rounding to the nearest tile keeps the requested density.
     """
-    sub = mask[::stride_tiles, ::stride_tiles]
-    ys, xs = np.nonzero(sub)
-    cand = np.stack([xs * stride_tiles, ys * stride_tiles], axis=1)
+    gh, gw = mask.shape
+    ys_lat = np.unique(np.round(np.arange(0, gh, step)).astype(int))
+    xs_lat = np.unique(np.round(np.arange(0, gw, step)).astype(int))
+    ys_lat = ys_lat[ys_lat < gh]
+    xs_lat = xs_lat[xs_lat < gw]
+    if len(ys_lat) == 0 or len(xs_lat) == 0:
+        return np.empty((0, 2), dtype=int), 1.0
+
+    sub = mask[np.ix_(ys_lat, xs_lat)]
+    r, c = np.nonzero(sub)          # row-major => raster order
+    cand = np.stack([xs_lat[c], ys_lat[r]], axis=1)
     n = len(cand)
     if n == 0 or method == "raster-prefix":
         return cand[:max_tiles], 1.0
@@ -153,14 +164,14 @@ def extract_one(path, encoder, tf, args, device):
         w0, h0 = slide.level_dimensions[0]
         grid_w, grid_h = w0 // read_px, h0 // read_px
 
-        stride_tiles = max(1, int(round(args.stride_um / TILE_UM)))
+        step = max(1.0, args.stride_um / TILE_UM)   # fractional tile pitch
         mask = tissue_mask(slide, grid_w, grid_h, read_px)
         if not mask.any():
             return None, {"error": "no_tissue_in_mask"}
 
         rng = np.random.default_rng(args.seed)
         target = int(args.max_tiles * args.oversample)
-        positions, coarsen = select(mask, args.sampling, stride_tiles, target, rng)
+        positions, coarsen = select(mask, args.sampling, step, target, rng)
 
         tiles, coords = [], []
         for gx, gy in positions:
