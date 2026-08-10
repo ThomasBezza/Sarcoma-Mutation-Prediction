@@ -70,6 +70,29 @@ level-0 tissue test is byte-identical to the old extractor, so bags differ only
 in which tiles are chosen. Output goes to a new directory; existing artifacts are
 untouched.
 
+## The tile budget — a decision, not an inherited constant
+
+2048 was never chosen on statistical grounds; it was a memory and time limit.
+That alone makes it worth revisiting once sampling is representative. But there
+is a second reason that is easy to miss, and it carries more weight:
+
+**The tile budget sets the sequence length LongNet processes, which sets how much
+spatial neighbourhood structure exists in the bag to be shuffled in the first
+place.** Too small a budget and the coordinate-shuffle ablation has little
+geometry to disrupt — the effect we are trying to measure gets floored by our own
+sampling. We could run the ablation, observe no drop, and have that mean nothing
+about whether geometry matters.
+
+So the budget is coupled to the sensitivity of the load-bearing experiment, not
+just to the statistics of the bag. Decide it deliberately.
+
+## This sign-off also unblocks the pre-registration
+
+The ablation's pre-registration — where we commit in writing to what each of the
+three outcomes means before seeing a number — can only be written once the input
+pipeline is settled and the tile budget is chosen. The decision below therefore
+gates two things, not one.
+
 ## Cost
 
 Basis: mtimes of the 452 existing `_tile_embeds.pt` files recover the real
@@ -101,15 +124,21 @@ not as a shortcut.
   (51k–120k tiles) were dropped during extraction because full-ROI tiling
   exhausted memory. A paper arguing spatial complexity carries signal has
   excluded its most spatially complex cases — Limitations sentence regardless of
-  what is decided here. The new mask-guided extractor could plausibly bring them
-  back; worth testing on those three specifically.
+  what is decided here.
+
+  *Parallel probe, explicitly non-blocking:* the mask-guided extractor never
+  reads a slide in full, so it may recover those three. If it does, the
+  size-conditioning limitation partly dissolves — a real gain. Worth testing on
+  those three before the full run, but **it must not gate the decision**. The
+  four sign-offs and the ~26 h do not wait on whether three slides come back.
 - **Cohort mismatch.** Existing LongNet results are on 353 patients; the MIL OOF
   files are matched 343/234/234. Pick one before the DeLong comparison.
 
 ## What we need to agree
 
 1. Sampling method — grid-stride, or argue for random.
-2. Tile budget — keep 2048, or raise it now that sampling is representative
-   (the cap was never justified on statistical grounds, only on memory/time).
+2. Tile budget — keep 2048 or raise it. Not a footnote: it sets how much
+   neighbourhood structure the ablation has to disrupt, so it governs that
+   experiment's sensitivity. See the section above.
 3. Who runs the ~26 h extraction, and when.
 4. Confirmation that the current MIL AUCs are retired from all drafts.
