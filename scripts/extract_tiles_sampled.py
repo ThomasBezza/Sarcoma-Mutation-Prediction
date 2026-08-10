@@ -43,8 +43,15 @@ from PIL import Image
 from torchvision import transforms
 
 TARGET_MPP = 0.5      # Prov-GigaPath training resolution
-TILE_PX = 256         # encoder input size, in target-mpp pixels
+TILE_PX = 256         # tile grid pitch in target-mpp pixels (defines the coord grid)
 TILE_UM = TILE_PX * TARGET_MPP   # 128 um of tissue per tile
+
+# The tile encoder's own pretrained_cfg is input_size [3, 224, 224],
+# fixed_input_size=True, crop_pct=1.0, interpolation=bicubic. So the 128um
+# region is resized straight to 224 with no crop. extract_tiles_simple.py used
+# Resize(256) + CenterCrop(224), i.e. crop_pct 0.875, which silently discarded
+# the outer 12.5% of every tile; crop_pct 1.0 keeps the full field of view.
+ENCODER_PX = 224
 
 SAMPLING_METHODS = ("grid-stride", "random", "raster-prefix")
 
@@ -160,19 +167,30 @@ def extract_one(path, encoder, tf, args, device):
             region = slide.read_region(
                 (int(gx) * read_px, int(gy) * read_px), 0, (read_px, read_px)
             ).convert("RGB")
-            if read_px != TILE_PX:
-                region = region.resize((TILE_PX, TILE_PX), Image.BILINEAR)
+            region = region.resize((ENCODER_PX, ENCODER_PX), Image.BICUBIC)
             arr = np.asarray(region)
             if arr.mean() > 220 or arr.std() < 15:
                 continue
             tiles.append(tf(region))
             # 0.5-mpp tile-grid pixel space, so coords_to_pos recovers the index.
             coords.append([int(gx) * TILE_PX, int(gy) * TILE_PX])
-            if len(tiles) >= args.max_tiles:
-                break
 
         if not tiles:
             return None, {"error": "no_tissue_tiles"}
+
+        # Apply the memory cap AFTER filtering, by subsampling uniformly across
+        # everything that survived. Breaking out of the read loop instead would
+        # drop whatever the raster scan had not reached yet -- i.e. the bottom of
+        # the slide -- reintroducing exactly the top-band bias this extractor
+        # exists to remove. Milder than the 2048 prefix bug, same defect.
+        n_kept = len(tiles)
+        capped = n_kept > args.max_tiles
+        if capped:
+            keep = np.unique(
+                np.linspace(0, n_kept - 1, num=args.max_tiles).round().astype(int)
+            )
+            tiles = [tiles[i] for i in keep]
+            coords = [coords[i] for i in keep]
 
         batch = torch.stack(tiles)
         out = []
@@ -184,14 +202,19 @@ def extract_one(path, encoder, tf, args, device):
                 if device == "cuda":
                     torch.cuda.empty_cache()
 
-        eff_stride = args.stride_um * max(1.0, coarsen) ** 0.5
+        # Total density reduction relative to the requested stride: coarsening
+        # applied at selection, plus any applied by the cap. Stride scales as
+        # the square root of the areal tile-density ratio.
+        total_coarsen = max(1.0, coarsen) * max(1.0, n_kept / len(tiles))
+        eff_stride = args.stride_um * total_coarsen ** 0.5
         diag = {
             "mpp": round(mpp, 4), "mpp_src": mpp_src, "read_px": read_px,
             "level0": [w0, h0], "downsamples": [round(x) for x in slide.level_downsamples],
             "grid": [grid_w, grid_h], "mask_tissue": int(mask.sum()),
             "stride_um_requested": args.stride_um,
             "effective_stride_um": round(eff_stride, 1),
-            "coarsened": round(coarsen, 2),
+            "coarsened": round(total_coarsen, 2),
+            "capped": bool(capped), "n_passed_filter": n_kept,
             "n_tiles": len(tiles), "sec": round(time.time() - t0, 1),
         }
         return (torch.cat(out, dim=0), torch.tensor(coords)), diag
