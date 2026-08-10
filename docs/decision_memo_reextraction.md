@@ -1,0 +1,115 @@
+# Decision memo — tile sampling and re-extraction
+
+**For:** Thomas, Arian · **Date:** 2026-08-09 · **Decision needed before any GPU time is spent**
+
+---
+
+## The finding
+
+`extract_tiles_simple.py` caps each slide at 2048 tiles by breaking out of a
+top-to-bottom raster scan. Counted on the box (452 slides in
+`data/processed/tile_embeddings/`):
+
+```
+slides=452   at_exactly_2048=440   (97.3%)
+min=462  max=2048  median=2048   under_2048=12
+```
+
+Nothing exceeds 2048, so the cap binds rather than coincides. **440 of 452
+slides are a contiguous top band of tissue** — the models see whatever sits at
+the top of the slide and never the rest.
+
+## What this invalidates
+
+The matched-cohort MIL results in `results/mil_matched_results.json`
+(AbMIL 0.711 / CLAM-SB 0.714 / TransMIL 0.500 on TP53, and the NTRK3 and PIK3CA
+rows) were computed on truncated bags. They are **provisional baselines on
+superseded input**, not results to cite or plan around. The numbers will move on
+re-extracted bags, possibly a lot, and the entire matched-cohort comparison —
+nested CV, bootstrap CIs, OOF predictions, DeLong tests — re-runs downstream of
+new extraction.
+
+Please don't build slides or drafts on those AUCs in the meantime.
+
+## Why "declare it as a limitation and proceed" is not available
+
+The paper's thesis is that spatial organisation carries signal for rare
+mutations. Running that argument on inputs where geometry has been
+systematically amputated fails on its own terms — no hostile reviewer required.
+
+More concretely, it breaks the planned coordinate-shuffle ablation. Permuting
+tile positions *within a top-band prefix* is not a test of whole-slide spatial
+structure; the result would be uninterpretable whichever way it came out. So
+re-extraction gates the ablation on **meaning**, not on cost.
+
+## The sampling choice (this is the decision)
+
+This determines what spatial structure survives into the bag, so it is a
+Methods-section commitment, not an implementation detail.
+
+| Option | Coverage | Local neighbourhoods | Reproducible | Notes |
+|---|---|---|---|---|
+| **grid-stride** *(recommended)* | whole slide | preserved at coarser pitch | deterministic, no seed | evenly spaced over the tissue mask |
+| random subsample | whole slide (in expectation) | **thinned** | needs a seed | thinning removes exactly what LongNet's dilated attention reads |
+| raster-prefix *(status quo)* | top band only | preserved | deterministic | what produced the current results |
+
+**Recommendation: grid-stride.** It restores whole-slide coverage while keeping
+tiles locally contiguous, so spatial structure is subsampled rather than
+destroyed. A pure random subsample also fixes coverage, but it thins local
+neighbourhoods — and since the thesis is that local spatial organisation carries
+signal, random sampling would degrade the very structure under test. Grid-stride
+is also defensible in one sentence in Methods and needs no seed disclosure.
+
+Draft implementation: `scripts/extract_tiles_sampled.py` (not yet run).
+It is mask-guided in two passes — a cheap thumbnail-derived tissue mask over the
+whole slide, then level-0 reads of only the selected positions. That keeps cost
+at ~2048 level-0 reads per slide **regardless of slide size**, which matters
+because naive "enumerate all tissue tiles, then sample" would read every slide in
+full — exactly what hung the slides in `logs/task3/*_deferred_note.txt`. The
+level-0 tissue test is byte-identical to the old extractor, so bags differ only
+in which tiles are chosen. Output goes to a new directory; existing artifacts are
+untouched.
+
+## Cost
+
+Basis: mtimes of the 452 existing `_tile_embeds.pt` files recover the real
+June 18–21 run — median **145 s/slide**, mean 162 s, p90 172 s, ~**20.2 h** of
+active compute. Hardware: single NVIDIA L4 (23 GB), 4 vCPU, 327 GB of SVS.
+
+| Stage | Estimate |
+|---|---|
+| Re-tile + re-embed, 452 slides | **~20–26 h** active (budget 1–1.5 days wall-clock) |
+| Retrain AbMIL / CLAM-SB / TransMIL, nested CV × 3 genes | hours |
+| LongNet slide-encoder embeddings (from new tile embeds) | ~1–2 h |
+| Ablation: 3 arms × 5–10 seeds, slide-encoder inference only | ~3–5 h |
+
+The new extractor should cost about the same as the old one per slide: it
+replaces background reads the old scan wasted with a cheap thumbnail pass, and
+reads a similar number of level-0 tiles. Treat 26 h as the planning figure.
+
+**The surviving artifacts do not reduce this.** All 452 `_tile_embeds.pt` and
+`_coords.pt` are intact on the box, but they are embeddings *of the truncated
+tiles* — re-tiling forces re-embedding. Their value is as a comparison baseline,
+not as a shortcut.
+
+## Open items not blocking this decision
+
+- **TransMIL TP53 = 0.500.** Flat chance where AbMIL and CLAM clear 0.71 on
+  identical input, so truncation does not explain it. Likely a training or
+  label-loading bug; check before it enters any table. Non-load-bearing.
+- **Cohort conditioned on slide size.** The three largest slides
+  (51k–120k tiles) were dropped during extraction because full-ROI tiling
+  exhausted memory. A paper arguing spatial complexity carries signal has
+  excluded its most spatially complex cases — Limitations sentence regardless of
+  what is decided here. The new mask-guided extractor could plausibly bring them
+  back; worth testing on those three specifically.
+- **Cohort mismatch.** Existing LongNet results are on 353 patients; the MIL OOF
+  files are matched 343/234/234. Pick one before the DeLong comparison.
+
+## What we need to agree
+
+1. Sampling method — grid-stride, or argue for random.
+2. Tile budget — keep 2048, or raise it now that sampling is representative
+   (the cap was never justified on statistical grounds, only on memory/time).
+3. Who runs the ~26 h extraction, and when.
+4. Confirmation that the current MIL AUCs are retired from all drafts.
