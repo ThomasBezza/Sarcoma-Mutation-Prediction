@@ -19,6 +19,40 @@ Nothing exceeds 2048, so the cap binds rather than coincides. **440 of 452
 slides are a contiguous top band of tissue** — the models see whatever sits at
 the top of the slide and never the rest.
 
+## A second, independent defect: we have been feeding the encoder the wrong magnification
+
+Found while specifying the fixed-density sampling, because density has to be
+stated in microns.
+
+Prov-GigaPath standardises every WSI to **0.5 µm/px (20×)** before cropping
+256×256 tiles ([Nature 2024](https://www.nature.com/articles/s41586-024-07441-w)).
+Measured on the box, this cohort is **~0.252 µm/px at level 0** (`AppMag` 40 for
+168/177 slides with metadata). Both extractors read level 0. So every tile we
+have ever embedded covers **~64 µm of tissue instead of ~128 µm** — half the
+linear field of view, a quarter of the area, at twice the intended
+magnification. That is a domain shift applied to every embedding in the project.
+
+It is not fixed by choosing a pyramid level. Every slide's `level_downsamples`
+is `(1, 4, 16, …)`, so the available level MPPs are 0.25 / 1.0 / 4.0 — **there is
+no ~0.5 mpp level**. The LongNet-era script (`5c1078ec`) did call a
+`find_level_for_mpp(target_mpp=0.5)` helper, but "nearest level" resolves to
+level 0 for **141 of 141** slides checked, so that path was inert too. The only
+correct approach on this cohort is to read `round(256 × 0.5 / mpp) ≈ 508` px at
+level 0 and downscale to 256.
+
+**What this changes, and what it doesn't:**
+
+- It **does not reopen** the decision to re-extract. It changes the *spec* of the
+  re-extraction already agreed.
+- It **strengthens Decision 4** — a second, independent reason the old AUCs
+  don't transfer. They are wrong on coverage *and* on magnification.
+- It **re-denominates Decision 2**. Density and budget must be stated in 0.5-mpp
+  units. At 0.5 mpp the tile grid shrinks 4×, so the deferred monsters drop from
+  51k–120k tiles to roughly 13k–30k — materially more recoverable.
+- It makes the **cost estimate below provisional**. Per-tile read cost rises
+  (~508² px read per tile), so the 145 s/slide figure from the old run no longer
+  transfers. Re-pricing is a pilot readout, not a memo constant.
+
 ## What this invalidates
 
 The matched-cohort MIL results in `results/mil_matched_results.json`
