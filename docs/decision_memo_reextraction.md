@@ -247,6 +247,38 @@ positives; PIK3CA loses none. Acceptable, and honest.
 Note `TCGA-05-5425` is among them — it is one of the five committed attention
 heatmaps, which were therefore generated at an unknown physical scale.
 
+## Pre-flight verification (10 Aug) — cleared for the full run
+
+- **Exclusions baked in.** Nine slides removed from all three matched label
+  CSVs; IDs and reason in `data/labels/excluded_no_mpp.txt`. TP53 343→335
+  (pos 214→209), NTRK3 234→229 (39→38), PIK3CA 234→229 (27→27).
+- **Manifest.** `data/manifests/reextraction_181um.csv`, 335 slides.
+- **Stride verified on real slides.** Live runs report `stride=181.0um` exactly.
+- **Resume proven, not assumed.** Ran 3 slides, killed mid-slide-2, restarted:
+  `Done: 2 | Skipped: 1 | Failed: 0`. The completed slide was skipped, the
+  interrupted one redone. No partial artifacts survived the kill.
+- **Artifact integrity.** Embeds and coords row-aligned on all three
+  (936/1155/1480 × 1536), and every `coord_max % 256 == 0`, confirming coords
+  sit on the 256-px tile grid in 0.5-mpp space — the convention
+  `coords_to_pos()` requires, and the one the ablation's control arm depends on.
+- **Provenance.** `extraction_config.json` records sampling, stride, cap,
+  manifest and resume state.
+
+Launch command for the full run:
+
+```bash
+cd ~/luad-project && export HF_TOKEN
+nohup ~/miniconda3/envs/gigapath/bin/python scripts/extract_tiles_sampled.py \
+  --manifest data/manifests/reextraction_181um.csv \
+  --out-dir data/processed/tile_embeddings_181um \
+  --sampling grid-stride --stride-um 181 --max-tiles 22528 \
+  --resume --diag-out logs/reextraction_181um_diag.csv \
+  > logs/reextraction_181um.log 2>&1 &
+```
+
+Get an Elastic IP first — the box's address moved twice on 10 Aug, and this is
+a ~40 h job.
+
 ## The tile budget — a decision, not an inherited constant
 
 2048 was never chosen on statistical grounds; it was a memory and time limit.
