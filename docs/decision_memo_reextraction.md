@@ -104,6 +104,74 @@ level-0 tissue test is byte-identical to the old extractor, so bags differ only
 in which tiles are chosen. Output goes to a new directory; existing artifacts are
 untouched.
 
+## Pilot results (10 Aug 2026) — 15 slides, 6 MB to 4 GB, plus the three monsters
+
+Run: `scripts/extract_tiles_sampled.py --sampling grid-stride --stride-um 128
+--max-tiles 4096`. Outcome: **12 extracted, 2 skipped (already done), 1 failed**.
+Diagnostics in `logs/pilot_sampling_diag.csv`.
+
+**All three deferred monsters were recovered.** TCGA-49-4488 (369.7 s),
+TCGA-55-1596 (391.2 s, 10.4 gigapixels), TCGA-73-A9RS (319.1 s) — no hangs, no
+OOM, costs indistinguishable from ordinary slides. The 4 GB TCGA-J2-8192 took
+345.4 s, essentially the same as a 242 MB slide. Cost is decoupled from slide
+size, as designed, so the size-conditioning limitation can be retired.
+
+**The headline: at a 4096 cap, density is not uniform.** Every one of the 12
+slides hit the cap, and effective stride ranged **134.9 µm to 416.0 µm — a 3.1×
+spread**. That is exactly the confound fixed-density sampling was adopted to
+remove. Uniform density requires that *no* slide be capped.
+
+Tissue tiles at the requested 128 µm, from the thumbnail masks (uncensored):
+
+| | tiles at 128 µm |
+|---|---|
+| min (TCGA-55-7815) | 4,571 |
+| median | 13,876 |
+| max (TCGA-J2-8192) | 44,267 |
+
+A 9.7× range, so a genuinely uniform 128 µm run needs a cap of ~45,000.
+
+### What uniform density costs
+
+Cost model fitted from the pilot: every slide encoded exactly 4096 tiles in a
+mean of 354 s, giving ~0.0864 s/tile including all overheads.
+
+| stride | max tiles | median | cap needed | est. 452 slides |
+|---|---|---|---|---|
+| 128 µm | 44,267 | 13,876 | 45,056 | **170.7 h** |
+| 158 µm | 29,053 | 9,107 | 29,696 | 112.0 h |
+| **181 µm** | **22,138** | **6,939** | **22,528** | **85.4 h** |
+| 222 µm | 14,716 | 4,613 | 15,360 | 56.7 h |
+| 256 µm | 11,067 | 3,469 | 11,264 | 42.7 h |
+| 320 µm | 7,083 | 2,220 | 7,168 | 27.3 h |
+
+The current non-uniform setting costs 44.4 h for 452 slides — already **1.7× the
+26 h** in the memo above, which was extrapolated from the old 0.25 mpp run.
+
+### Recommendation
+
+**Full 128 µm density is unaffordable on a 20-day clock** — 171 h is over 7 days
+of continuous L4 time before any training.
+
+**Recommend 181 µm uniform, cap 22,528: ~85 h (~3.5 days).** Median bag 6,939
+tiles, 3.4× the old 2048, genuinely constant density across the cohort, and
+enough sequence length that the coordinate shuffle has real neighbourhood
+structure to disrupt. If the clock tightens, **222 µm at ~57 h** is the safe
+fallback; below ~256 µm the neighbourhood thinning starts to work against the
+thesis.
+
+### Two things to settle before the full run
+
+- **The pilot is 12 slides.** The 44,267 maximum sets the cap, and the full
+  cohort may exceed it. A mask-only pass over all 452 slides needs no GPU and
+  only reads thumbnails — roughly 30 minutes — and would put the cap and the
+  cost estimate on the whole cohort rather than a 12-slide sample. Worth doing
+  before committing 85 h.
+- **`TCGA-05-4425` failed with `no_mpp`** — no `openslide.mpp-x` and no
+  `aperio.AppMag`. Nine slides cohort-wide are in this state. Either assume the
+  cohort mode (0.252) or exclude and log; it needs deciding in code, not at
+  runtime.
+
 ## The tile budget — a decision, not an inherited constant
 
 2048 was never chosen on statistical grounds; it was a memory and time limit.
