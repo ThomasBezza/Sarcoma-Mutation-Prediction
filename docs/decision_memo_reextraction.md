@@ -151,9 +151,23 @@ not as a shortcut.
 
 ## Open items not blocking this decision
 
-- **TransMIL TP53 = 0.500.** Flat chance where AbMIL and CLAM clear 0.71 on
-  identical input, so truncation does not explain it. Likely a training or
-  label-loading bug; check before it enters any table. Non-load-bearing.
+- **TransMIL has collapsed to the majority class in all three genes** — checked,
+  not merely suspected. Recomputed from the OOF files:
+
+  | gene | prevalence | TransMIL prediction range | std |
+  |---|---|---|---|
+  | TP53 | 62% pos | [0.9578, 0.9997] — all "positive" | 0.0094 |
+  | NTRK3 | 17% pos | [0.0001, 0.0030] — all "negative" | 0.0009 |
+  | PIK3CA | 12% pos | [0.0001, 0.0016] — all "negative" | 0.0004 |
+
+  AbMIL and CLAM-SB span [0, 1] with std 0.15–0.38 on identical input, so this
+  is not truncation and not label loading (patient IDs and labels align across
+  all three models). It is a failure to converge.
+
+  Consequence: **no TransMIL row should be cited in any form**, not just the
+  TP53 one. In particular NTRK3 TransMIL = 0.508 nominally beats AbMIL = 0.481,
+  but that is the ordering of saturated outputs — noise, not a comparison.
+  Independent of re-extraction, and still non-load-bearing for the contribution.
 - **Cohort conditioned on slide size.** The three largest slides
   (51k–120k tiles) were dropped during extraction because full-ROI tiling
   exhausted memory. A paper arguing spatial complexity carries signal has
