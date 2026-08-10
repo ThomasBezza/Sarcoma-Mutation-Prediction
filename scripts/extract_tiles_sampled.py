@@ -289,9 +289,11 @@ def main():
                 diags.append({"patient_id": pid, **diag})
                 continue
             embeds, coords = result
-            # Write embeddings first, then coords: a crash between the two leaves
-            # a slide that --resume will skip with no coords. Write coords first
-            # so the embed file is the completion marker.
+            # Order matters for --resume. The embed file is the completion
+            # marker, so it must be written LAST: a crash between the two writes
+            # then leaves coords with no embeds, and the slide is redone. Writing
+            # embeds first would leave a slide that resume skips but that has no
+            # coords -- silently corrupt.
             torch.save(coords, out_dir / f"{pid}_coords.pt")
             torch.save(embeds, emb_path)
             diags.append({"patient_id": pid, **diag})
