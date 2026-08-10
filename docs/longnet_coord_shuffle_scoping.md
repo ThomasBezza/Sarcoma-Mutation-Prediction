@@ -149,7 +149,29 @@ Intact and shuffled runs must share every other line.
   the new MIL OOF files are matched 343/234/234. The ablation must target the
   matched cohorts for the DeLong comparison to be valid.
 
-## 5. The 2048 tile cap — UNMEASURED, and the current gate
+## 5. The 2048 tile cap — MEASURED: 97.3% of slides are truncated
+
+> **Result (run 2026-08-09 on the GPU box, 452 slides in
+> `data/processed/tile_embeddings/`):**
+>
+> ```
+> slides=452  at_exactly_2048=440  (97.3%)
+> min=462  max=2048  median=2048  mean=2018
+> under_2048=12
+> ```
+>
+> Nothing exceeds 2048, confirming the cap binds rather than coincides. **440 of
+> 452 slides retain only a contiguous top band of tissue.** This is the "dirty"
+> branch of the fork: reassess the input pipeline before spending anything on
+> the ablation.
+>
+> Silver lining: all 452 `_tile_embeds.pt` **and** all 452 `_coords.pt` survived
+> on the box, so if/when the pipeline is fixed the expensive tile-encoder pass
+> is the only thing that must be redone — and if it were *not* being redone, the
+> ablation would have been cheap slide-encoder inference.
+
+Detail below.
+
 
 `extract_tiles_simple.py` caps at 2048 tiles by breaking out of a raster scan:
 
@@ -178,11 +200,28 @@ margins, interior holes — with no flat horizontal bottom edge, which is the
 signature a mid-row break at exactly 2048 would leave. Their grids run ~30–45
 tiles wide, well under the cap.
 
-**This is not evidence the cap is harmless.** `generate_heatmaps.py` selects the
-*first* n mutant slides whose `.pt` files exist — that is, the ones that finished
-extracting first, which are the fastest, which are the smallest, which are
-structurally guaranteed to fall under a 2048 cap. The sample is selected on
-precisely the variable under test. It says nothing about typical mid-size slides.
+**This was not evidence the cap is harmless, and the count proved it worse than
+a sampling problem.** Two things were wrong with the reassuring read:
+
+1. *Selection bias.* `generate_heatmaps.py` selects the *first* n mutant slides
+   whose `.pt` files exist — the ones that finished extracting first, hence
+   fastest, hence smallest. The sample is selected on precisely the variable
+   under test.
+2. *The visual diagnostic does not work.* Checked against the real counts:
+
+   | slide | tiles | capped? |
+   |---|---|---|
+   | TCGA-05-4250 | 2048 | **yes** |
+   | TCGA-05-4382 | 2048 | **yes** |
+   | TCGA-05-4384 | 1065 | no |
+   | TCGA-05-4395 | 2048 | **yes** |
+   | TCGA-05-5425 |  715 | no |
+
+   Three of the five heatmaps are drawn from **truncated** slides, yet none
+   shows the flat horizontal bottom edge that was supposed to be the
+   truncation signature. The "complete organic silhouette" read produced a
+   false negative on 3/3 capped slides. Do not use heatmap appearance to
+   detect truncation — count tiles.
 
 Nor does deferring the monsters settle it. TCGA-55-1596 (70,559 × 146,818 =
 51,133 tiles), TCGA-49-4488 (71,949 × 109,364 = 120k+ tiles) and TCGA-73-A9RS
@@ -194,11 +233,15 @@ untested.**
 So the truncation concern is not weak. It is **unmeasured**, and the only clean
 test is the count.
 
-### The count
+### The count (as run)
 
-Blocked on box access: `ssh luad-gpu` (52.202.47.135, `~/.ssh/luad-key.pem`,
-user `ec2-user`) times out — the instance is stopped or its public IP changed
-since `~/.ssh/config` was written. Needs the current IP from the EC2 console.
+Box: `ssh luad-gpu`, user `ec2-user`, key `~/.ssh/luad-key.pem`. The public IP
+changes across stop/start — it was `52.202.47.135`, now `100.30.233.35`; update
+`HostName` in `~/.ssh/config` when it moves. Project lives at
+`~/luad-project`, python at `~/miniconda3/envs/gigapath/bin/python`.
+
+Counted from `_coords.pt` rather than `_tile_embeds.pt` — same N per slide, far
+cheaper to load than 1536-dim embeddings.
 
 ```bash
 python - <<'PY'
