@@ -1,0 +1,13 @@
+{
+  "manifest": "data/manifests/reextraction_181um.csv",
+  "wsi_dir": "data/raw/tcga_luad_wsi",
+  "out_dir": "data/processed/tile_embeddings_181um",
+  "sampling": "grid-stride",
+  "stride_um": 181.0,
+  "max_tiles": 22528,
+  "oversample": 1.25,
+  "batch_size": 64,
+  "seed": 0,
+  "resume": true,
+  "diag_out": "logs/reextraction_181um_diag.csv"
+}
