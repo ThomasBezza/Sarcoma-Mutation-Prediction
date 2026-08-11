@@ -247,6 +247,45 @@ positives; PIK3CA loses none. Acceptable, and honest.
 Note `TCGA-05-5425` is among them — it is one of the five committed attention
 heatmaps, which were therefore generated at an unknown physical scale.
 
+## Re-extraction COMPLETE (11 Aug, 18:51 UTC) — 335/335, verified
+
+Started 10 Aug 05:11 UTC, finished 11 Aug 18:51 UTC. `Done: 335 | Skipped: 0 |
+Failed: 0`, exit 0. Output in `data/processed/tile_embeddings_181um/` on the
+box; diagnostics in `logs/reextraction_181um_diag.csv`.
+
+**Density is uniform, which was the whole point.**
+
+| check | result |
+|---|---|
+| slides | 335/335, 0 errors |
+| effective stride | **181.0 µm on every slide** (min = max) |
+| capped | **0** |
+| coarsened > 1.0 | **0** |
+| tiles | min 200 · median 3,925 · mean 4,686 · max 16,368 |
+| total tiles | **1,570,128** |
+| mpp source | `openslide.mpp-x` for all 335 — no fallbacks needed |
+| read sizes | 11 distinct values (256, 507–565 px) |
+
+The eleven read sizes are the fixed-density design working: native resolution
+varies across the cohort, so the level-0 region read varies to hold 128 µm of
+tissue per tile. Under fixed-*count* sampling those slides would have carried
+different physical scales. The lone 256 px read is a slide already at ≥0.5 µm/px,
+where the code correctly declines to upsample.
+
+**Artifact integrity — all 335 pairs, no problems.** Every slide has both files;
+embeds and coords are row-aligned; every embedding is 1536-dim; and every
+`coord_max % 256 == 0`, so coords sit on the tile grid `coords_to_pos()` expects.
+That last check is the one the ablation's control arm depends on.
+
+Median bag is 3,925 tiles — **1.9× the old 2048**, and now representative of the
+whole slide rather than its top band.
+
+### Next
+
+Re-run MIL baselines on the new bags, then LongNet embeddings and the
+coordinate-shuffle ablation. The pre-registration should be written before any
+ablation number exists.
+
 ## Pre-flight verification (10 Aug) — cleared for the full run
 
 - **Exclusions baked in.** Nine slides removed from all three matched label
