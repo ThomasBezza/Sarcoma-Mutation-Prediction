@@ -14,12 +14,18 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics import brier_score_loss, roc_auc_score
 
 class TileDataset(Dataset):
-    def __init__(self, sids, labels, emb_dir, max_tiles=2048):
+    # max_tiles=None keeps every tile. The 2048 cap was set for the retired
+    # 64 um bags, where 440/452 slides sat at exactly 2048 so it never bound.
+    # On the 181 um bags it would fire on 232/335 slides and discard 61.9% of
+    # all tiles, while the LongNet arm reads the full bags -- a LongNet win
+    # would then be partly "saw more tissue", which is the confound this
+    # comparison exists to rule out. Identical features means identical tiles.
+    def __init__(self, sids, labels, emb_dir, max_tiles=None):
         self.sids=sids; self.labels=labels; self.emb_dir=Path(emb_dir); self.mt=max_tiles
     def __len__(self): return len(self.sids)
     def __getitem__(self, idx):
         t=torch.load(self.emb_dir/f"{self.sids[idx]}_tile_embeds.pt",map_location="cpu",weights_only=True)
-        if len(t)>self.mt: t=t[torch.randperm(len(t))[:self.mt]]
+        if self.mt is not None and len(t)>self.mt: t=t[torch.randperm(len(t))[:self.mt]]
         return t, torch.tensor(self.labels[idx],dtype=torch.float32), self.sids[idx]
 
 def collate(batch):
