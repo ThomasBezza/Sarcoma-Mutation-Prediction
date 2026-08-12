@@ -2,6 +2,9 @@
 Outer: 5-fold seed 42. Inner: 3-fold seed 123 over 2 LR configs.
 OOF pooled AUC + 1000x bootstrap seed 0."""
 
+import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -175,69 +178,91 @@ def main():
 
         for mname,mfn in MODELS.items():
             print(f"\n  --- {mname} ---")
-            oof_p=np.zeros(len(sids)); oof_l=np.zeros(len(sids))
+            done_path=f"{RESULTS_DIR}/oof_predictions/{gene}_{mname.replace('-','_')}_oof.csv"
+            if os.path.exists(done_path):
+                d=pd.read_csv(done_path)
+                a,c1,c2=bootstrap_auc(d["true_label"].values,d["pred_prob"].values)
+                b=float(brier_score_loss(d["true_label"].values,d["pred_prob"].values))
+                print(f"  already complete, reusing {done_path}: AUC={a:.4f} Brier={b:.4f}")
+                results.append({"gene":gene,"model":mname,"auc":round(a,4),"ci_lower":round(c1,4),
+                                "ci_upper":round(c2,4),"brier":round(b,4),"n":len(d),
+                                "n_pos":int(d["true_label"].sum())})
+                continue
+            try:
+                oof_p=np.zeros(len(sids)); oof_l=np.zeros(len(sids))
 
-            for fold,(tri,tei) in enumerate(outer_cv.split(sids,labels)):
-                tr_s,tr_l=sids[tri],labels[tri]; te_s,te_l=sids[tei],labels[tei]
-                ft=time.time()
+                for fold,(tri,tei) in enumerate(outer_cv.split(sids,labels)):
+                    tr_s,tr_l=sids[tri],labels[tri]; te_s,te_l=sids[tei],labels[tei]
+                    ft=time.time()
 
-                # Inner HP search (2 configs × 3 inner folds = 6 runs)
-                best_ia=-1; best_hp=None
-                for lr,hid in HP_GRID:
-                    ias=[]
-                    for itr,iva in inner_cv.split(tr_s,tr_l):
-                        pw=torch.tensor((tr_l[itr]==0).sum()/(max((tr_l[itr]==1).sum(),1)),dtype=torch.float32).to(dev)
-                        idl=DataLoader(TileDataset(tr_s[itr],tr_l[itr],emb_dir),batch_size=1,shuffle=True,collate_fn=collate,num_workers=0)
-                        vdl=DataLoader(TileDataset(tr_s[iva],tr_l[iva],emb_dir),batch_size=1,shuffle=False,collate_fn=collate,num_workers=0)
-                        m=mfn(hid).to(dev); opt=torch.optim.Adam(m.parameters(),lr=lr,weight_decay=1e-5)
-                        bv=0; pat=0
-                        for ep in range(20):
-                            train_ep(m,idl,opt,dev,mname,pw)
-                            vp,vl=predict(m,vdl,dev,mname)
-                            va=roc_auc_score(vl,vp) if len(np.unique(vl))>1 else 0.5
-                            if va>bv: bv=va; pat=0
-                            else:
-                                pat+=1
-                                if pat>=5: break
-                        ias.append(bv); del m,opt; torch.cuda.empty_cache()
-                    mi=np.mean(ias)
-                    if mi>best_ia: best_ia=mi; best_hp=(lr,hid)
+                    # Inner HP search (2 configs × 3 inner folds = 6 runs)
+                    best_ia=-1; best_hp=None
+                    for lr,hid in HP_GRID:
+                        ias=[]
+                        for itr,iva in inner_cv.split(tr_s,tr_l):
+                            pw=torch.tensor((tr_l[itr]==0).sum()/(max((tr_l[itr]==1).sum(),1)),dtype=torch.float32).to(dev)
+                            idl=DataLoader(TileDataset(tr_s[itr],tr_l[itr],emb_dir),batch_size=1,shuffle=True,collate_fn=collate,num_workers=0)
+                            vdl=DataLoader(TileDataset(tr_s[iva],tr_l[iva],emb_dir),batch_size=1,shuffle=False,collate_fn=collate,num_workers=0)
+                            m=mfn(hid).to(dev); opt=torch.optim.Adam(m.parameters(),lr=lr,weight_decay=1e-5)
+                            bv=0; pat=0
+                            for ep in range(20):
+                                train_ep(m,idl,opt,dev,mname,pw)
+                                vp,vl=predict(m,vdl,dev,mname)
+                                va=roc_auc_score(vl,vp) if len(np.unique(vl))>1 else 0.5
+                                if va>bv: bv=va; pat=0
+                                else:
+                                    pat+=1
+                                    if pat>=5: break
+                            ias.append(bv); del m,opt; torch.cuda.empty_cache()
+                        mi=np.mean(ias)
+                        if mi>best_ia: best_ia=mi; best_hp=(lr,hid)
 
-                # Retrain on full outer-train with best HP
-                blr,bhid=best_hp
-                pw=torch.tensor((tr_l==0).sum()/max((tr_l==1).sum(),1),dtype=torch.float32).to(dev)
-                trdl=DataLoader(TileDataset(tr_s,tr_l,emb_dir),batch_size=1,shuffle=True,collate_fn=collate,num_workers=0)
-                tedl=DataLoader(TileDataset(te_s,te_l,emb_dir),batch_size=1,shuffle=False,collate_fn=collate,num_workers=0)
-                m=mfn(bhid).to(dev); opt=torch.optim.Adam(m.parameters(),lr=blr,weight_decay=1e-5)
-                bst=None; bv=0; pat=0
-                for ep in range(30):
-                    train_ep(m,trdl,opt,dev,mname,pw)
-                    tp,tl=predict(m,tedl,dev,mname)
-                    va=roc_auc_score(tl,tp) if len(np.unique(tl))>1 else 0.5
-                    if va>bv: bv=va; bst={k:v.cpu().clone() for k,v in m.state_dict().items()}; pat=0
-                    else:
-                        pat+=1
-                        if pat>=7: break
-                m.load_state_dict(bst); tp,tl=predict(m,tedl,dev,mname)
-                oof_p[tei]=tp; oof_l[tei]=tl
-                elapsed=time.time()-ft
-                print(f"    Fold {fold+1}: AUC={roc_auc_score(tl,tp):.4f} | HP=lr{blr},h{bhid} | {elapsed/60:.1f}min")
-                del m,opt,bst; torch.cuda.empty_cache()
+                    # Retrain on full outer-train with best HP
+                    blr,bhid=best_hp
+                    pw=torch.tensor((tr_l==0).sum()/max((tr_l==1).sum(),1),dtype=torch.float32).to(dev)
+                    trdl=DataLoader(TileDataset(tr_s,tr_l,emb_dir),batch_size=1,shuffle=True,collate_fn=collate,num_workers=0)
+                    tedl=DataLoader(TileDataset(te_s,te_l,emb_dir),batch_size=1,shuffle=False,collate_fn=collate,num_workers=0)
+                    m=mfn(bhid).to(dev); opt=torch.optim.Adam(m.parameters(),lr=blr,weight_decay=1e-5)
+                    bst=None; bv=0; pat=0
+                    for ep in range(30):
+                        train_ep(m,trdl,opt,dev,mname,pw)
+                        tp,tl=predict(m,tedl,dev,mname)
+                        va=roc_auc_score(tl,tp) if len(np.unique(tl))>1 else 0.5
+                        if va>bv: bv=va; bst={k:v.cpu().clone() for k,v in m.state_dict().items()}; pat=0
+                        else:
+                            pat+=1
+                            if pat>=7: break
+                    torch.cuda.empty_cache()
+                    m.load_state_dict(bst); tp,tl=predict(m,tedl,dev,mname)
+                    oof_p[tei]=tp; oof_l[tei]=tl
+                    elapsed=time.time()-ft
+                    print(f"    Fold {fold+1}: AUC={roc_auc_score(tl,tp):.4f} | HP=lr{blr},h{bhid} | {elapsed/60:.1f}min")
+                    del m,opt,bst; torch.cuda.empty_cache()
 
-            auc,cl,ch=bootstrap_auc(oof_l,oof_p)
-            brier=float(brier_score_loss(oof_l,oof_p))
-            print(f"\n  >> {mname} → AUC={auc:.4f} (95% CI: {cl:.4f}–{ch:.4f})  Brier={brier:.4f}")
-            # Save per-patient OOF predictions for DeLong test
-            oof_df = pd.DataFrame({
-                "patient_id": sids,
-                "true_label": oof_l.astype(int),
-                "pred_prob": oof_p
-            })
-            oof_path = f"{RESULTS_DIR}/oof_predictions/{gene}_{mname.replace('-','_')}_oof.csv"
-            os.makedirs(f"{RESULTS_DIR}/oof_predictions", exist_ok=True)
-            oof_df.to_csv(oof_path, index=False)
-            print(f"  Saved OOF predictions: {oof_path}")
-            results.append({"gene":gene,"model":mname,"auc":round(auc,4),"ci_lower":round(cl,4),"ci_upper":round(ch,4),"brier":round(brier,4),"n":len(sids),"n_pos":npos})
+                auc,cl,ch=bootstrap_auc(oof_l,oof_p)
+                brier=float(brier_score_loss(oof_l,oof_p))
+                print(f"\n  >> {mname} → AUC={auc:.4f} (95% CI: {cl:.4f}–{ch:.4f})  Brier={brier:.4f}")
+                # Save per-patient OOF predictions for DeLong test
+                oof_df = pd.DataFrame({
+                    "patient_id": sids,
+                    "true_label": oof_l.astype(int),
+                    "pred_prob": oof_p
+                })
+                oof_path = f"{RESULTS_DIR}/oof_predictions/{gene}_{mname.replace('-','_')}_oof.csv"
+                os.makedirs(f"{RESULTS_DIR}/oof_predictions", exist_ok=True)
+                oof_df.to_csv(oof_path, index=False)
+                print(f"  Saved OOF predictions: {oof_path}")
+                results.append({"gene":gene,"model":mname,"auc":round(auc,4),"ci_lower":round(cl,4),"ci_upper":round(ch,4),"brier":round(brier,4),"n":len(sids),"n_pos":npos})
+            except torch.OutOfMemoryError as exc:
+                # Record and continue: a model that cannot fit in memory must not
+                # silently vanish from the results table, and must not take the
+                # remaining genes down with it.
+                torch.cuda.empty_cache()
+                print(f"  !! {mname} on {gene}: CUDA OOM -- {exc}")
+                results.append({"gene":gene,"model":mname,"auc":None,"ci_lower":None,
+                                "ci_upper":None,"brier":None,"n":len(sids),
+                                "n_pos":npos,"status":"cuda_oom"})
+                continue
 
     os.makedirs(RESULTS_DIR,exist_ok=True)
     with open(f"{RESULTS_DIR}/mil_matched_results.json","w") as f: json.dump(results,f,indent=2)
