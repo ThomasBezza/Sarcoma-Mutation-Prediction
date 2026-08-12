@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "status": "quarantined",
+  "reason": "Older poster PDFs and previews may contain stale hard-coded performance claims. Only poster.tex compiled after analyze_results.py completes a validated five-method run may be presented.",
+  "legacy_paths": [
+    "poster_stanford.pdf",
+    "poster_stanford_preview.png",
+    "poster_preview.png"
+  ],
+  "active_source": "poster/poster.tex",
+  "generated_results_source": "poster/validated_results.tex"
+}

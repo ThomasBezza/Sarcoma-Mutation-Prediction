@@ -1,0 +1,22 @@
+{
+  "created_at": "2026-08-11T00:02:12+00:00",
+  "genes": {
+    "NTRK3": 4916,
+    "PIK3CA": 5290,
+    "TP53": 7157
+  },
+  "molecular_profile_id": "luad_tcga_pan_can_atlas_2018_mutations",
+  "mutation_call_counts": {
+    "NTRK3": 49,
+    "PIK3CA": 29,
+    "TP53": 314
+  },
+  "n_complete_patients": 566,
+  "n_sequenced_samples": 566,
+  "output_sha256": "33a02f6ddbd216de3fa542719f71f49065fac63dceec5e60b36d58ae028a789d",
+  "sample_audit_sha256": "106b4132ddf4b091d433527877ca39288b9d44339f0547674d9b192bc3489c08",
+  "sample_list_id": "luad_tcga_pan_can_atlas_2018_sequenced",
+  "schema_version": 1,
+  "source": "https://www.cbioportal.org/api",
+  "study_id": "luad_tcga_pan_can_atlas_2018"
+}

@@ -1,0 +1,43 @@
+{
+  "audit_sha256": "60b5af35e86ca2840e73b9fc16442381b28e9967a7b78b5b41f561bf53bf2c38",
+  "cohort_343": {
+    "cohort_id": "5df1eb9fb88b6ead",
+    "n": 343,
+    "positive_counts": {
+      "NTRK3": 39,
+      "PIK3CA": 27,
+      "TP53": 214
+    },
+    "sha256": "02ae8a358cff4f77ee9c1467c49812b3104a86a8509d986692b4b23879256365",
+    "triple_wt": 109
+  },
+  "cohort_471": {
+    "cohort_id": "1163ccebd36606e7",
+    "n": 471,
+    "positive_counts": {
+      "NTRK3": 39,
+      "PIK3CA": 27,
+      "TP53": 245
+    },
+    "sha256": "0d163ca99bec98630b5a78280794af94673981262f06b9e6c1e424b913a4d40e"
+  },
+  "cohort_471_preserves_cohort_343_folds": true,
+  "created_at": "2026-08-11T15:44:19+00:00",
+  "fold_seed": 42,
+  "fold_strategy": "cohort_343 uses stratified 5-fold splits; cohort_471 preserves those splits and balances added patients",
+  "schema_version": 1,
+  "sources": {
+    "mutations": {
+      "path": "data/mutations/labels.csv",
+      "sha256": "33a02f6ddbd216de3fa542719f71f49065fac63dceec5e60b36d58ae028a789d"
+    },
+    "patients_343": {
+      "path": "data/cohorts/patients_343.csv",
+      "sha256": "3fad1323d7662bbafec21725fea55d393dd58e1dd4a603a4083b3030cfd11acb"
+    },
+    "slides": {
+      "path": "data/slides/selected.csv",
+      "sha256": "00060edda8cebc18deb053df29309b661ad1cbb81524e56bbf56910e89eec6f4"
+    }
+  }
+}

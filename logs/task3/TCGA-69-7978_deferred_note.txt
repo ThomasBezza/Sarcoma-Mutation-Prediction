@@ -1,8 +1,0 @@
-Slide: TCGA-69-7978
-Date Deferred: 2026-04-19
-Reason: Hangs during tiling - large tissue area
-Status: Deferred (detected by improved timeout handling)
-Notes:
-- Gets stuck in tile generation phase
-- Process exceeds 45-minute timeout during tiling
-- Auto-detected and skipped by improved extraction script
