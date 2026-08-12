@@ -1,4 +1,0 @@
-gene,model,reduction,n_samples,n_pos,n_neg,auc,ci_lower,ci_upper
-NTRK3,Ridge,umap_100,234,39,195,0.6878,0.5904,0.7824
-PIK3CA,SGD,pca_64,234,27,207,0.6863,0.5668,0.7991
-TP53,LDA,pca_50,353,214,139,0.6655,0.6092,0.7206

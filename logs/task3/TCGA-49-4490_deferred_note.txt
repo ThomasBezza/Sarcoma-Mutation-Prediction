@@ -1,9 +1,0 @@
-Slide: TCGA-49-4490
-Date Deferred: 2026-04-12
-Reason: Hangs during ROI tiling step - excessive tissue area
-Status: Deferred indefinitely pending investigation
-Notes:
-- Gets stuck in LoadROId/tiling phase
-- Very large tissue area (84764 x 146801 pixels at full res)
-- Heavy computational load for tissue segmentation and tiling
-- Process timeout during ROI processing stage

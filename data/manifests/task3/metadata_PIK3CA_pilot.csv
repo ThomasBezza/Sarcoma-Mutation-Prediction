@@ -1,3 +1,0 @@
-patient_id	case_id	id	filename	md5	size	state
-TCGA-05-4249	4addf05f-3668-4b3f-a17f-c0227329ca52	b6fea18e-9615-49c1-a10b-1d466639c2bd	TCGA-05-4249-01Z-00-DX1.9fce0297-cc19-4c04-872c-4466ee4024db.svs	c3e985ea6affde1ba34fbe4b84eae224	375480752	released
-TCGA-05-4397	6dfd47d2-831a-4386-9051-f78199a16bb5	1f178d38-98dc-4ed8-8dc7-3a6e10320a45	TCGA-05-4397-01Z-00-DX1.00e9cdb3-b50e-439c-86b0-d7b73b802c0d.svs	0c11a65eddb585d9bd93463de078bdbb	492001142	released

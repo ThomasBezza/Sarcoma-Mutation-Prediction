@@ -1,0 +1,85 @@
+{
+  "candidates_sha256": "adc9a135f126f9ebc93ad83430c7362e7888349a6716c0397ad246f3481b43c1",
+  "created_at": "2026-08-11T00:13:43+00:00",
+  "manifest_sha256": "cb5750fa05fc41800764cd1d67212d45f035f1fde660a286d8f9e9902e277f93",
+  "mutations": "data/mutations/labels.csv",
+  "n_candidates": 533,
+  "n_selected_patients": 471,
+  "query": {
+    "endpoint": "https://api.gdc.cancer.gov/files",
+    "fields": [
+      "file_id",
+      "file_name",
+      "md5sum",
+      "file_size",
+      "state",
+      "cases.submitter_id",
+      "cases.case_id",
+      "cases.samples.sample_type",
+      "cases.samples.preservation_method"
+    ],
+    "filters": {
+      "content": [
+        {
+          "content": {
+            "field": "cases.project.project_id",
+            "value": [
+              "TCGA-LUAD"
+            ]
+          },
+          "op": "in"
+        },
+        {
+          "content": {
+            "field": "files.data_type",
+            "value": [
+              "Slide Image"
+            ]
+          },
+          "op": "in"
+        },
+        {
+          "content": {
+            "field": "files.experimental_strategy",
+            "value": [
+              "Diagnostic Slide"
+            ]
+          },
+          "op": "in"
+        },
+        {
+          "content": {
+            "field": "files.data_format",
+            "value": [
+              "SVS"
+            ]
+          },
+          "op": "in"
+        },
+        {
+          "content": {
+            "field": "cases.samples.sample_type",
+            "value": [
+              "Primary Tumor"
+            ]
+          },
+          "op": "in"
+        },
+        {
+          "content": {
+            "field": "cases.samples.preservation_method",
+            "value": [
+              "FFPE"
+            ]
+          },
+          "op": "in"
+        }
+      ],
+      "op": "and"
+    },
+    "page_size": 200,
+    "total": 540
+  },
+  "schema_version": 1,
+  "selected_sha256": "00060edda8cebc18deb053df29309b661ad1cbb81524e56bbf56910e89eec6f4"
+}

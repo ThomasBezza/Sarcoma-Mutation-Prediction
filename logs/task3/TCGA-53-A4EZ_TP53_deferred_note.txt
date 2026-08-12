@@ -1,9 +1,0 @@
-Slide: TCGA-53-A4EZ (TP53 cohort)
-Date Deferred: 2026-04-18
-Reason: Hangs during ROI processing - excessive tissue area
-Status: Deferred (also known blocker for NTRK3 cohort)
-Notes:
-- Gets stuck in LoadROId phase during tissue ROI extraction
-- Very large tissue area (89988 x 133702 pixels at full res)
-- Process timeout during bbox computation/tissue filtering
-- Known problematic slide across multiple cohorts
