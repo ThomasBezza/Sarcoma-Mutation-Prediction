@@ -106,11 +106,24 @@ def make_reducer(method: str, n_components: int, n_train: int, n_features: int):
 def load_all_embeddings(emb_root: Path) -> dict[str, np.ndarray]:
     """Load full-dimensional embeddings from all subdirectories under emb_root.
 
-    Reads consolidated all_slide_embeddings.csv files first, then falls back
-    to individual per-patient CSVs.  First occurrence wins if a patient
-    appears in multiple folders.
+    Three layouts are supported:
+      1. emb_root holds {patient_id}.npy directly -- one slide vector per
+         file, as written by embed_slides_longnet.py. Used for the 181 um
+         re-extraction, where each arm (intact / shuffled_seed*) is its own
+         root so two arms can never be merged by accident.
+      2. subdirectories holding a consolidated all_slide_embeddings.csv
+      3. subdirectories holding individual per-patient CSVs
+
+    For layouts 2 and 3 the first occurrence wins if a patient appears in
+    multiple folders.
     """
     patient_vectors: dict[str, np.ndarray] = {}
+
+    npy_files = sorted(emb_root.glob("*.npy"))
+    if npy_files:
+        for f in npy_files:
+            patient_vectors[f.stem] = np.load(f).astype(np.float32)
+        return patient_vectors
     for subdir in sorted(emb_root.iterdir()):
         if not subdir.is_dir():
             continue
@@ -351,8 +364,14 @@ def main():
     )
     parser.add_argument(
         "--embeddings-dir",
-        default="data/processed/embeddings_task3_using_LongNet",
-        help="Root directory containing full-dimensional slide embeddings",
+        default="data/processed/embeddings_181um_89897da9/intact",
+        help=(
+            "Root directory containing full-dimensional slide embeddings. "
+            "Defaults to the intact LongNet vectors from the 181 um "
+            "re-extraction (provenance commit 89897da9). The retired "
+            "embeddings_task3_using_LongNet set is 64 um and raster-truncated "
+            "-- do not point this at it."
+        ),
     )
     parser.add_argument("--labels-dir", default="data/labels")
     parser.add_argument("--genes", default=",".join(GENES))

@@ -1,0 +1,10 @@
+{
+  "bag_dir": "data/processed/tile_embeddings_181um",
+  "out_dir": "data/processed/embeddings_181um_89897da9/intact",
+  "layer": "last_layer_embed",
+  "n_written": 335,
+  "n_failed": 0,
+  "failures": [],
+  "wall_clock_sec": 76.2,
+  "n_npy_on_disk": 335
+}
