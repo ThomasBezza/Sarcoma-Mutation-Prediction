@@ -11,7 +11,7 @@ import numpy as np
 import os, json, math, itertools, time
 from pathlib import Path
 from sklearn.model_selection import StratifiedKFold
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import brier_score_loss, roc_auc_score
 
 class TileDataset(Dataset):
     def __init__(self, sids, labels, emb_dir, max_tiles=2048):
@@ -137,18 +137,32 @@ def bootstrap_auc(yt,yp,n=1000,seed=0):
         aucs.append(roc_auc_score(yt[idx],yp[idx]))
     return auc,float(np.percentile(aucs,2.5)),float(np.percentile(aucs,97.5))
 
+# Outputs go to a folder named for the extraction so earlier results are
+# never overwritten.
+RESULTS_DIR="results/phase3_181um_89897da9"
+
 HP_GRID=[(1e-4,256),(2e-5,256)]  # 2 configs: fast vs slow LR
 MODELS={"AbMIL":lambda h: GatedAbMIL(h=h), "CLAM-SB":lambda h: CLAM_SB(h=h), "TransMIL":lambda h: TransMIL(h=h)}
 
 def main():
     dev="cuda" if torch.cuda.is_available() else "cpu"
-    emb_dir="data/processed/tile_embeddings"
+    # 181 um re-extraction (provenance commit 89897da9). The previous
+    # tile_embeddings set is 64 um and raster-truncated at 2048 tiles.
+    emb_dir="data/processed/tile_embeddings_181um"
     outer_cv=StratifiedKFold(n_splits=5,shuffle=True,random_state=42)
     inner_cv=StratifiedKFold(n_splits=3,shuffle=True,random_state=123)
     results=[]; t_start=time.time()
 
     for gene in ["TP53","NTRK3","PIK3CA"]:
         df=pd.read_csv(f"data/labels/matched/labels_{gene}_matched.csv")
+        # Restrict to slides that exist in the new extraction so the cohort
+        # matches the LongNet arm exactly. Without this the dataset would
+        # raise on the slides the re-extraction does not cover.
+        have={p.name[:-len("_tile_embeds.pt")] for p in Path(emb_dir).glob("*_tile_embeds.pt")}
+        missing=sorted(set(df["slide_id"])-have)
+        if missing:
+            print(f"  {len(missing)} slide(s) absent from {emb_dir}, dropped: {missing[:5]}")
+        df=df[df["slide_id"].isin(have)].reset_index(drop=True)
         sids,labels=df["slide_id"].values,df["label"].values
         npos=int(labels.sum())
         print(f"\n{'='*70}\n  {gene}: {len(df)} slides ({npos} mut, {len(df)-npos} WT)\n{'='*70}")
@@ -205,25 +219,26 @@ def main():
                 del m,opt,bst; torch.cuda.empty_cache()
 
             auc,cl,ch=bootstrap_auc(oof_l,oof_p)
-            print(f"\n  >> {mname} → AUC={auc:.4f} (95% CI: {cl:.4f}–{ch:.4f})")
+            brier=float(brier_score_loss(oof_l,oof_p))
+            print(f"\n  >> {mname} → AUC={auc:.4f} (95% CI: {cl:.4f}–{ch:.4f})  Brier={brier:.4f}")
             # Save per-patient OOF predictions for DeLong test
             oof_df = pd.DataFrame({
                 "patient_id": sids,
                 "true_label": oof_l.astype(int),
                 "pred_prob": oof_p
             })
-            oof_path = f"results/oof_predictions/{gene}_{mname.replace('-','_')}_oof.csv"
-            os.makedirs("results/oof_predictions", exist_ok=True)
+            oof_path = f"{RESULTS_DIR}/oof_predictions/{gene}_{mname.replace('-','_')}_oof.csv"
+            os.makedirs(f"{RESULTS_DIR}/oof_predictions", exist_ok=True)
             oof_df.to_csv(oof_path, index=False)
             print(f"  Saved OOF predictions: {oof_path}")
-            results.append({"gene":gene,"model":mname,"auc":round(auc,4),"ci_lower":round(cl,4),"ci_upper":round(ch,4),"n":len(sids),"n_pos":npos})
+            results.append({"gene":gene,"model":mname,"auc":round(auc,4),"ci_lower":round(cl,4),"ci_upper":round(ch,4),"brier":round(brier,4),"n":len(sids),"n_pos":npos})
 
-    os.makedirs("results",exist_ok=True)
-    with open("results/mil_matched_results.json","w") as f: json.dump(results,f,indent=2)
+    os.makedirs(RESULTS_DIR,exist_ok=True)
+    with open(f"{RESULTS_DIR}/mil_matched_results.json","w") as f: json.dump(results,f,indent=2)
     total=time.time()-t_start
     print(f"\n{'='*70}\n  FINAL MATCHED-COHORT RESULTS\n{'='*70}")
     for r in results:
-        print(f"  {r['gene']:8s}  {r['model']:10s}  AUC={r['auc']:.4f}  ({r['ci_lower']:.4f}–{r['ci_upper']:.4f})  n={r['n']}")
-    print(f"\nTotal runtime: {total/3600:.1f} hours\nSaved to results/mil_matched_results.json")
+        print(f"  {r['gene']:8s}  {r['model']:10s}  AUC={r['auc']:.4f}  ({r['ci_lower']:.4f}–{r['ci_upper']:.4f})  Brier={r['brier']:.4f}  n={r['n']}")
+    print(f"\nTotal runtime: {total/3600:.1f} hours\nSaved to {RESULTS_DIR}/mil_matched_results.json")
 
 if __name__=="__main__": main()

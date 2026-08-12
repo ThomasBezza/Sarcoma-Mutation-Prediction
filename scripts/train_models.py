@@ -29,7 +29,7 @@ from sklearn.linear_model import (
     RidgeClassifier,
     SGDClassifier,
 )
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import brier_score_loss, roc_auc_score
 from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
@@ -74,6 +74,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 log = logging.getLogger(__name__)
+
+INNER_FOLDS = 3
 
 GENES = ["NTRK3", "PIK3CA", "TP53"]
 
@@ -314,6 +316,13 @@ def evaluate_model(
     pre-computed whole-cohort reductions.
     """
     fold_aucs = []
+    # Pooled out-of-fold predictions. Every patient is predicted exactly once,
+    # by the fold in which they are held out, so the pooled score is computed
+    # on the whole cohort in one go rather than averaged over folds. At 27
+    # (PIK3CA) and 38 (NTRK3) positives a per-fold AUC sees only ~5-8 positives
+    # and is very noisy or undefined; pooling avoids that. It also produces the
+    # per-patient predictions that the paired dAUC and DeLong tests need.
+    oof_prob = np.full(len(y), np.nan, dtype=np.float64)
 
     for train_idx, test_idx in outer_cv.split(X, y):
         X_train, X_test = X[train_idx], X[test_idx]
@@ -350,11 +359,23 @@ def evaluate_model(
             best_pipe = pipe
 
         y_prob = best_pipe.predict_proba(X_test_r)[:, 1]
-        fold_aucs.append(roc_auc_score(y_test, y_prob))
+        oof_prob[test_idx] = y_prob
+        # Per-fold AUC is kept only as a dispersion diagnostic; it is not the
+        # headline number and is unreliable on the rare genes.
+        fold_aucs.append(
+            roc_auc_score(y_test, y_prob) if len(np.unique(y_test)) > 1 else np.nan
+        )
+
+    assert not np.isnan(oof_prob).any(), "some patients never received an OOF prediction"
 
     return {
-        "mean_auc": np.mean(fold_aucs),
-        "std_auc": np.std(fold_aucs),
+        "pooled_auc": float(roc_auc_score(y, oof_prob)),
+        "pooled_brier": float(brier_score_loss(y, oof_prob)),
+        "mean_fold_auc": float(np.nanmean(fold_aucs)),
+        "std_fold_auc": float(np.nanstd(fold_aucs)),
+        "n": int(len(y)),
+        "n_pos": int(y.sum()),
+        "oof_prob": oof_prob.tolist(),
     }
 
 
@@ -374,6 +395,11 @@ def main():
         ),
     )
     parser.add_argument("--labels-dir", default="data/labels")
+    parser.add_argument(
+        "--results-dir",
+        default="results/phase3_181um_89897da9",
+        help="Where to write the results table and pooled OOF predictions",
+    )
     parser.add_argument("--genes", default=",".join(GENES))
     parser.add_argument(
         "--reductions",
@@ -390,7 +416,11 @@ def main():
     top_k = args.top_k
 
     outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    inner_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=123)
+    # Inner folds are harmonised with train_mil_matched.py so the two arms
+    # share a CV protocol; differing inner folds would invalidate any
+    # MIL-vs-LongNet comparison. 3 also keeps ~7 positives per inner fold
+    # on the rare genes instead of ~4 at 5-fold.
+    inner_cv = StratifiedKFold(n_splits=INNER_FOLDS, shuffle=True, random_state=123)
     models_and_params = get_models_and_params()
 
     log.info("Loading full-dimensional embeddings from %s ...", embeddings_dir)
@@ -398,6 +428,7 @@ def main():
     log.info("  Loaded embeddings for %d unique patients", len(all_embeddings))
 
     all_results = []
+    oof_records = []
 
     for gene in genes:
         log.info("=" * 60)
@@ -431,32 +462,53 @@ def main():
                         model_name, estimator, param_grid,
                         X, y, method, dim, outer_cv, inner_cv,
                     )
+                    oof_prob = metrics.pop("oof_prob")
                     all_results.append({
                         "gene": gene,
                         "reduction": config,
                         "model": model_name,
                         **metrics,
                     })
-                    log.info("    %s: AUC=%.4f (+/-%.4f)",
-                             model_name, metrics["mean_auc"], metrics["std_auc"])
+                    oof_records.append(pd.DataFrame({
+                        "patient_id": pids,
+                        "gene": gene,
+                        "reduction": config,
+                        "model": model_name,
+                        "true_label": y,
+                        "pred_prob": oof_prob,
+                    }))
+                    log.info("    %s: pooled AUC=%.4f  Brier=%.4f  (fold AUC %.4f +/-%.4f)",
+                             model_name, metrics["pooled_auc"], metrics["pooled_brier"],
+                             metrics["mean_fold_auc"], metrics["std_fold_auc"])
                 except Exception as e:
                     log.error("    %s failed: %s", model_name, e)
 
     results_df = pd.DataFrame(all_results)
 
+    # Outputs are written to a folder named for the extraction so runs on
+    # different bags can never overwrite one another.
+    out_dir = Path(args.results_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results_df.to_csv(out_dir / "longnet_sklearn_results.csv", index=False)
+    if oof_records:
+        oof_all = pd.concat(oof_records, ignore_index=True)
+        oof_all.to_csv(out_dir / "longnet_sklearn_oof_predictions.csv", index=False)
+        log.info("Wrote %s and the pooled OOF predictions to %s",
+                 "longnet_sklearn_results.csv", out_dir)
+
     log.info("\n" + "=" * 60)
-    log.info("TOP %d (MODEL + REDUCTION) PER GENE (by mean AUC)", top_k)
+    log.info("TOP %d (MODEL + REDUCTION) PER GENE (by pooled AUC)", top_k)
     log.info("=" * 60)
     for gene in genes:
-        gene_df = results_df[results_df["gene"] == gene].dropna(subset=["mean_auc"])
+        gene_df = results_df[results_df["gene"] == gene].dropna(subset=["pooled_auc"])
         if gene_df.empty:
             continue
-        top = gene_df.nlargest(top_k, "mean_auc")
+        top = gene_df.nlargest(top_k, "pooled_auc")
         log.info("\n  %s:", gene)
         for rank, (_, row) in enumerate(top.iterrows(), 1):
-            log.info("    #%d  %-22s  %-12s  AUC=%.4f (+/-%.4f)",
+            log.info("    #%d  %-22s  %-12s  AUC=%.4f  Brier=%.4f",
                      rank, row["model"], row["reduction"],
-                     row["mean_auc"], row["std_auc"])
+                     row["pooled_auc"], row["pooled_brier"])
 
     log.info("\nDone.")
 
