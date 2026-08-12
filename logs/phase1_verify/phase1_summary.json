@@ -1,0 +1,78 @@
+{
+  "n_slides": 335,
+  "check1_nonfinite_rows_total": 0,
+  "check1_nan_rows_total": 0,
+  "check1_inf_rows_total": 0,
+  "check2_zero_rows_total": 0,
+  "check4_duplicate_coord_rows_total": 0,
+  "shape_mismatch_slides": 0,
+  "tiles_diag_mismatch_slides": 0,
+  "dims_seen": [
+    1536
+  ],
+  "dtypes_seen": [
+    "torch.float32"
+  ],
+  "norm_mean_median_across_slides": 31.8953,
+  "norm_mean_min": 28.6016,
+  "norm_mean_max": 34.5055,
+  "norm_outlier_slides_robust_z_gt_3.5": [],
+  "check5_mpp_to_read_px": [
+    {
+      "patient_id": "TCGA-MP-A4TH",
+      "mpp_x": 0.2525,
+      "computed_read_px": 507,
+      "logged_read_px": 507,
+      "match": true,
+      "tile_um": 128.02
+    },
+    {
+      "patient_id": "TCGA-44-7670",
+      "mpp_x": 0.252,
+      "computed_read_px": 508,
+      "logged_read_px": 508,
+      "match": true,
+      "tile_um": 128.02
+    },
+    {
+      "patient_id": "TCGA-05-4418",
+      "mpp_x": 0.2325,
+      "computed_read_px": 551,
+      "logged_read_px": 551,
+      "match": true,
+      "tile_um": 128.11
+    }
+  ],
+  "check6_overlays": [
+    {
+      "patient_id": "TCGA-55-8301",
+      "n_tiles": 200,
+      "png": "logs/phase1_verify/overlays/TCGA-55-8301_coords_overlay.png",
+      "coord_frac_inside_slide": 1.0
+    },
+    {
+      "patient_id": "TCGA-55-8204",
+      "n_tiles": 209,
+      "png": "logs/phase1_verify/overlays/TCGA-55-8204_coords_overlay.png",
+      "coord_frac_inside_slide": 1.0
+    },
+    {
+      "patient_id": "TCGA-55-8505",
+      "n_tiles": 268,
+      "png": "logs/phase1_verify/overlays/TCGA-55-8505_coords_overlay.png",
+      "coord_frac_inside_slide": 1.0
+    },
+    {
+      "patient_id": "TCGA-55-8089",
+      "n_tiles": 437,
+      "png": "logs/phase1_verify/overlays/TCGA-55-8089_coords_overlay.png",
+      "coord_frac_inside_slide": 1.0
+    },
+    {
+      "patient_id": "TCGA-55-6987",
+      "n_tiles": 457,
+      "png": "logs/phase1_verify/overlays/TCGA-55-6987_coords_overlay.png",
+      "coord_frac_inside_slide": 1.0
+    }
+  ]
+}
