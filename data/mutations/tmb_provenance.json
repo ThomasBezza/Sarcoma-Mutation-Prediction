@@ -1,0 +1,18 @@
+{
+  "attribute_ids": [
+    "TMB_NONSYNONYMOUS",
+    "MUTATION_COUNT"
+  ],
+  "clinical_data_type": "SAMPLE",
+  "created_at": "2026-08-26T05:06:30+00:00",
+  "endpoint": "https://www.cbioportal.org/api/studies/luad_tcga_pan_can_atlas_2018/clinical-data/fetch",
+  "n_missing_tmb_nonsynonymous": 0,
+  "n_patients": 566,
+  "n_samples": 566,
+  "output_sha256": "7b44b41c58f0875a68bfa2712ce7c3d5b92d9d886362c8f77c90d24cd04c5f53",
+  "patient_aggregation": "deterministic maximum across samples",
+  "sample_list_id": "luad_tcga_pan_can_atlas_2018_sequenced",
+  "schema_version": 1,
+  "source": "https://www.cbioportal.org/api",
+  "study_id": "luad_tcga_pan_can_atlas_2018"
+}

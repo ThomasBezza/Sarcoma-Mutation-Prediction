@@ -34,8 +34,10 @@ from torch.utils.data import DataLoader, Dataset
 from tiles import validate_bag_payload
 from validation import (
     GENES,
+    MIL_METHODS,
     ValidationError,
     atomic_write_csv,
+    fold_column_name,
     load_cohort,
     load_run_manifest,
     register_artifact,
@@ -43,6 +45,8 @@ from validation import (
     require_current_code_state,
     require_extraction_provenance,
     sha256_file,
+    stable_json_hash,
+    subsample_training_positives,
     update_run_manifest,
     validate_oof_frame,
 )
@@ -51,9 +55,6 @@ from mil_models import (
     REFERENCE_COMMITS,
     build_reference_model,
 )
-
-
-MIL_METHODS = ("AbMIL", "CLAM_SB", "TransMIL")
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
@@ -566,7 +567,7 @@ def evaluate_method_gene(
     gene: str,
     cohort: pd.DataFrame,
     *,
-    run_dir: Path,
+    models_dir: Path,
     run_id: str,
     cohort_id: str,
     extraction_id: str,
@@ -576,13 +577,17 @@ def evaluate_method_gene(
     patience: int,
     seed: int,
     device: torch.device,
+    fold_scheme: str = "random",
+    train_positives: int | None = None,
+    subsample_seed: int = 0,
 ) -> tuple[
     tuple[pd.DataFrame, pd.DataFrame, dict[str, Any], list[Path]],
     pd.DataFrame,
 ]:
     patient_ids = cohort["patient_id"].astype(str).to_numpy()
+    fold_column = fold_column_name(gene, fold_scheme)
     labels = cohort[f"{gene}_label"].to_numpy(dtype=int)
-    folds = cohort[f"{gene}_fold"].to_numpy(dtype=int)
+    folds = cohort[fold_column].to_numpy(dtype=int)
     oof_probabilities = np.full(len(cohort), np.nan)
     selection_rows: list[dict[str, Any]] = []
     candidate_rows: list[dict[str, Any]] = []
@@ -591,6 +596,14 @@ def evaluate_method_gene(
 
     for outer_fold in range(5):
         train_indices = np.flatnonzero(folds != outer_fold)
+        train_indices = subsample_training_positives(
+            train_indices,
+            labels,
+            patient_ids,
+            gene=gene,
+            train_positives=train_positives,
+            subsample_seed=subsample_seed,
+        )
         test_indices = np.flatnonzero(folds == outer_fold)
         outer_seed = seed + 100_000 * (outer_fold + 1)
         selected, epochs, candidates = select_hyperparameters(
@@ -616,6 +629,18 @@ def evaluate_method_gene(
         serialized_splits = candidates[0].get("inner_splits")
         if not serialized_splits:
             raise RuntimeError("MIL inner patient assignments were not persisted")
+        selected_fields = asdict(selected)
+        winner_candidates = [
+            candidate
+            for candidate in candidates
+            if all(
+                candidate[field] == value
+                for field, value in selected_fields.items()
+            )
+        ]
+        if len(winner_candidates) != 1:
+            raise RuntimeError("Winning MIL candidate is not uniquely recorded")
+        selected_inner_auc = float(winner_candidates[0]["mean_inner_auc"])
         model = train_full_outer(
             method,
             selected,
@@ -650,7 +675,7 @@ def evaluate_method_gene(
             attention[patient_id] = values
 
         checkpoint_path = (
-            run_dir / "models" / f"{gene}_{method}_fold{outer_fold}.pt"
+            models_dir / f"{gene}_{method}_fold{outer_fold}.pt"
         )
         checkpoint = {
             "schema_version": 1,
@@ -660,6 +685,9 @@ def evaluate_method_gene(
             "gene": gene,
             "method": method,
             "outer_fold": outer_fold,
+            "fold_scheme": fold_scheme,
+            "train_positives": train_positives,
+            "subsample_seed": subsample_seed if train_positives else None,
             "reference_commit": REFERENCE_COMMITS[method],
             "port_profile": PORT_PROFILE,
             "nystrom_attention_version": (
@@ -684,10 +712,14 @@ def evaluate_method_gene(
                 "gene": gene,
                 "method": method,
                 "outer_fold": outer_fold,
+                "fold_scheme": fold_scheme,
                 **asdict(selected),
                 "selected_epochs": epochs,
+                "selected_inner_auc": selected_inner_auc,
                 "inner_splits": serialized_splits,
                 "n_train": len(train_indices),
+                "n_train_positive": int(labels[train_indices].sum()),
+                "train_positives_cap": train_positives,
                 "n_test": len(test_indices),
                 "n_test_positive": int(labels[test_indices].sum()),
             }
@@ -710,6 +742,11 @@ def evaluate_method_gene(
             "run_id": run_id,
             "cohort_id": cohort_id,
             "extraction_id": extraction_id,
+            "fold_scheme": fold_scheme,
+            "train_positives_cap": train_positives,
+            "subsample_seed": (
+                subsample_seed if train_positives is not None else None
+            ),
         }
     )
     validate_oof_frame(
@@ -719,6 +756,7 @@ def evaluate_method_gene(
         run_id=run_id,
         gene=gene,
         method=method,
+        fold_column=fold_column,
     )
     return (
         oof,
@@ -740,6 +778,24 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--bag-cache-size", type=int, default=8)
+    parser.add_argument(
+        "--fold-scheme",
+        choices=("random", "site"),
+        default="random",
+        help="site uses site-grouped outer folds (site-confound diagnostic)",
+    )
+    parser.add_argument(
+        "--train-positives",
+        type=int,
+        default=None,
+        help="Cap positives per outer-training partition (learning curves)",
+    )
+    parser.add_argument(
+        "--subsample-seed",
+        type=int,
+        default=0,
+        help="Seed for the positive-subsampling priority order",
+    )
     parser.add_argument(
         "--preflight",
         action="store_true",
@@ -816,13 +872,60 @@ def main() -> None:
     store = BagStore(
         extraction_dir / "bags", cache_size=args.bag_cache_size
     )
+
+    # Full-grid runs are eligible for the primary analysis (seed 42 is the
+    # publishable profile). Anything else is a diagnostic routed to its own
+    # namespace so it can never collide with primary artifacts.
+    full_grid = (
+        set(genes) == set(GENES)
+        and args.inner_folds == 5
+        and args.max_epochs == 50
+        and args.patience == 10
+        and args.fold_scheme == "random"
+        and args.train_positives is None
+        and device.type == "cuda"
+    )
+    descriptor_parts: list[str] = []
+    if set(genes) != set(GENES):
+        descriptor_parts.append("genes-" + "-".join(genes))
+    if args.fold_scheme != "random":
+        descriptor_parts.append(args.fold_scheme)
+    if args.train_positives is not None:
+        descriptor_parts.append(
+            f"tp{args.train_positives}-s{args.subsample_seed}"
+        )
+    if args.inner_folds != 5 or args.max_epochs != 50 or args.patience != 10:
+        descriptor_parts.append(
+            "grid-"
+            + stable_json_hash(
+                {
+                    "inner_folds": args.inner_folds,
+                    "max_epochs": args.max_epochs,
+                    "patience": args.patience,
+                }
+            )[:8]
+        )
+    descriptor = "-".join(descriptor_parts) if descriptor_parts else "primary"
+    if full_grid:
+        oof_dir = run_dir / "oof"
+        models_dir = run_dir / "models"
+        attention_dir = run_dir / "attention"
+        artifact_prefix = ""
+    else:
+        namespace = run_dir / "diagnostics" / descriptor
+        oof_dir = namespace / "oof"
+        models_dir = namespace / "models"
+        attention_dir = namespace / "attention"
+        artifact_prefix = f"diagnostic:{descriptor}:"
+        log.info("Diagnostic profile; writing under %s", namespace)
+
     completed_methods = set(run_manifest.get("completed_methods", []))
     evaluations = dict(run_manifest.get("evaluations", {}))
     for method in methods:
         all_selections: list[pd.DataFrame] = []
         all_candidates: list[pd.DataFrame] = []
         for gene in genes:
-            oof_path = run_dir / "oof" / f"{gene}_{method}_oof.csv"
+            oof_path = oof_dir / f"{gene}_{method}_oof.csv"
             if oof_path.exists():
                 raise SystemExit(f"Refusing to overwrite immutable OOF: {oof_path}")
             log.info("Starting %s/%s", gene, method)
@@ -835,7 +938,7 @@ def main() -> None:
                 method,
                 gene,
                 cohort,
-                run_dir=run_dir,
+                models_dir=models_dir,
                 run_id=run_dir.name,
                 cohort_id=cohort_id,
                 extraction_id=extraction_id,
@@ -845,11 +948,14 @@ def main() -> None:
                 patience=args.patience,
                 seed=args.seed,
                 device=device,
+                fold_scheme=args.fold_scheme,
+                train_positives=args.train_positives,
+                subsample_seed=args.subsample_seed,
             )
             atomic_write_csv(oof_path, oof)
             register_artifact(
                 run_dir,
-                f"oof:{gene}:{method}",
+                f"{artifact_prefix}oof:{gene}:{method}",
                 oof_path,
                 metadata={
                     "extraction_id": extraction_id,
@@ -859,11 +965,10 @@ def main() -> None:
             for checkpoint in checkpoints:
                 register_artifact(
                     run_dir,
-                    f"checkpoint:{checkpoint.stem}",
+                    f"{artifact_prefix}checkpoint:{checkpoint.stem}",
                     checkpoint,
                 )
             if attention["records"]:
-                attention_dir = run_dir / "attention"
                 attention_path = (
                     attention_dir / f"{gene}_{method}_oof_attention.pt"
                 )
@@ -881,42 +986,41 @@ def main() -> None:
                 )
                 register_artifact(
                     run_dir,
-                    f"attention:{gene}:{method}",
+                    f"{artifact_prefix}attention:{gene}:{method}",
                     attention_path,
                 )
             all_selections.append(selections)
             all_candidates.append(candidates)
 
-        selection_path = run_dir / "models" / f"{method}_selection.csv"
-        candidate_path = run_dir / "models" / f"{method}_inner_candidates.csv"
+        selection_path = models_dir / f"{method}_selection.csv"
+        candidate_path = models_dir / f"{method}_inner_candidates.csv"
         atomic_write_csv(
             selection_path, pd.concat(all_selections, ignore_index=True)
         )
         atomic_write_csv(
             candidate_path, pd.concat(all_candidates, ignore_index=True)
         )
-        register_artifact(run_dir, f"selection:{method}", selection_path)
-        register_artifact(run_dir, f"candidates:{method}", candidate_path)
+        register_artifact(
+            run_dir, f"{artifact_prefix}selection:{method}", selection_path
+        )
+        register_artifact(
+            run_dir, f"{artifact_prefix}candidates:{method}", candidate_path
+        )
         nystrom_version = (
             importlib.metadata.version("nystrom-attention")
             if method == "TransMIL"
             else None
         )
-        publishable = (
-            set(genes) == set(GENES)
-            and args.inner_folds == 5
-            and args.max_epochs == 50
-            and args.patience == 10
-            and args.seed == 42
-            and device.type == "cuda"
-            and (
-                method != "TransMIL"
-                or nystrom_version == "0.0.14"
-            )
+        method_full_grid = full_grid and (
+            method != "TransMIL" or nystrom_version == "0.0.14"
         )
-        if publishable:
+        publishable = method_full_grid and args.seed == 42
+        if method_full_grid:
             completed_methods.add(method)
-        evaluations[method] = {
+        profile_key = (
+            method if method_full_grid else f"{method}:{descriptor}"
+        )
+        evaluations[profile_key] = {
             "extraction_id": extraction_id,
             "genes": list(genes),
             "inner_folds": args.inner_folds,
@@ -924,10 +1028,19 @@ def main() -> None:
             "patience": args.patience,
             "seed": args.seed,
             "device": str(device),
+            "fold_scheme": args.fold_scheme,
+            "train_positives": args.train_positives,
+            "subsample_seed": (
+                args.subsample_seed
+                if args.train_positives is not None
+                else None
+            ),
             "reference_commit": REFERENCE_COMMITS[method],
             "port_profile": PORT_PROFILE,
             "nystrom_attention_version": nystrom_version,
+            "full_grid": method_full_grid,
             "publishable_profile": publishable,
+            "descriptor": descriptor,
         }
         update_run_manifest(
             run_dir,

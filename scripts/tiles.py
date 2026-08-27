@@ -286,6 +286,12 @@ def read_target_tile(
     return tile
 
 
+def _as_numpy(value: Any) -> np.ndarray:
+    if hasattr(value, "detach"):
+        value = value.detach().cpu()
+    return np.asarray(value)
+
+
 def validate_bag_payload(
     payload: dict[str, Any],
     *,
@@ -295,7 +301,7 @@ def validate_bag_payload(
     extraction_id: str,
     max_tiles: int,
 ) -> None:
-    required = {"tile_embeds", "coords", "metadata"}
+    required = {"tile_embeds", "coords", "tissue_fractions", "tile_stats", "metadata"}
     missing = required - set(payload)
     if missing:
         raise ValueError(f"Tile bag missing keys: {sorted(missing)}")
@@ -308,6 +314,19 @@ def validate_bag_payload(
         raise ValueError("Coordinates must have shape [n, 2]")
     if len(embeds) != len(coords) or not 1 <= len(embeds) <= max_tiles:
         raise ValueError("Tile embedding and coordinate counts are invalid")
+    fractions = _as_numpy(payload["tissue_fractions"])
+    if fractions.shape != (len(embeds),):
+        raise ValueError("Per-tile tissue fractions must have shape [n]")
+    if not np.isfinite(fractions).all() or ((fractions < 0) | (fractions > 1)).any():
+        raise ValueError("Per-tile tissue fractions must be finite in [0, 1]")
+    stats = _as_numpy(payload["tile_stats"])
+    if stats.shape != (len(embeds), 6):
+        raise ValueError(
+            "Per-tile stain statistics must have shape [n, 6] "
+            "(mean r,g,b then std r,g,b)"
+        )
+    if not np.isfinite(stats).all() or ((stats < 0) | (stats > 255)).any():
+        raise ValueError("Per-tile stain statistics must be finite in [0, 255]")
     expected = {
         "patient_id": patient_id,
         "slide_uuid": slide_uuid,

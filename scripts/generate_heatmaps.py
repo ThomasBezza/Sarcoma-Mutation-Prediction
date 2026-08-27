@@ -30,6 +30,7 @@ def plot_attention(
     *,
     title: str,
     output: Path,
+    corner_label: str = "",
 ) -> None:
     if coords.shape != (len(weights), 2):
         raise ValueError("Coordinate and attention shapes differ")
@@ -68,6 +69,25 @@ def plot_attention(
     axis.set_aspect("equal")
     axis.axis("off")
     axis.set_title(title)
+    if corner_label:
+        # Keep the gene/method identity inside the axes so cropped panels
+        # (e.g. poster figures) still carry it.
+        axis.annotate(
+            corner_label,
+            xy=(0.02, 0.98),
+            xycoords="axes fraction",
+            ha="left",
+            va="top",
+            fontsize=10,
+            fontweight="bold",
+            color="white",
+            bbox={
+                "boxstyle": "round,pad=0.25",
+                "facecolor": "black",
+                "alpha": 0.55,
+                "edgecolor": "none",
+            },
+        )
     scalar = plt.cm.ScalarMappable(
         cmap=color_map, norm=plt.Normalize(vmin=minimum, vmax=maximum)
     )
@@ -148,6 +168,7 @@ def main() -> None:
                 f"{args.method} held-out attention — {patient_id} "
                 f"({args.gene}, fold {values['fold']})"
             ),
+            corner_label=f"{args.gene} — {args.method}",
             output=output_dir
             / f"{args.gene}_{args.method}_{patient_id}_attention.png",
         )

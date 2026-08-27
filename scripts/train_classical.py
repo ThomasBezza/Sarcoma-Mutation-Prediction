@@ -28,18 +28,25 @@ from sklearn.model_selection import ParameterGrid, StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from classical_models import ModelSpec, selected_model_specs
+from classical_models import IdentityReducer, ModelSpec, selected_model_specs
 from validation import (
+    CLASSICAL_METHODS,
     GENES,
-    REDUCTION_CONFIGS,
+    METHOD_FEATURE_DIMENSIONS,
+    SANITY_GENES,
     ValidationError,
     atomic_write_csv,
+    expected_reductions,
+    fold_column_name,
     load_cohort,
     load_run_manifest,
+    load_sanity_table,
     register_artifact,
     require_extraction_dir,
     require_current_code_state,
     require_extraction_provenance,
+    stable_json_hash,
+    subsample_training_positives,
     update_run_manifest,
     validate_oof_frame,
 )
@@ -63,6 +70,8 @@ class ReducedInnerFold:
 
 
 def parse_reduction_config(config: str) -> tuple[str, int]:
+    if config == "identity":
+        return "identity", 0
     try:
         method, dimension_text = config.rsplit("_", 1)
         dimension = int(dimension_text)
@@ -81,6 +90,8 @@ def make_reducer(
     seed: int,
 ) -> BaseEstimator:
     method, requested_dimension = parse_reduction_config(config)
+    if method == "identity":
+        return IdentityReducer()
     max_dimension = min(n_train - 1, n_features)
     if requested_dimension > max_dimension:
         raise ValueError(
@@ -318,7 +329,7 @@ def load_embedding_matrix(
     feature_columns = [
         column for column in frame.columns if column.startswith("feature_")
     ]
-    expected_dimension = 768 if method == "LongNet" else 1536
+    expected_dimension = METHOD_FEATURE_DIMENSIONS[method]
     if len(feature_columns) != expected_dimension:
         raise ValidationError(
             f"{method} requires {expected_dimension} features, found "
@@ -384,15 +395,19 @@ def evaluate_gene(
     reductions: tuple[str, ...],
     inner_folds: int,
     n_jobs: int,
-    run_dir: Path,
+    models_dir: Path,
     seed: int,
+    fold_scheme: str = "random",
+    train_positives: int | None = None,
+    subsample_seed: int = 0,
 ) -> tuple[
     tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[Path]],
     pd.DataFrame,
 ]:
     indexed = cohort.set_index("patient_id").loc[patient_ids]
+    fold_column = fold_column_name(gene, fold_scheme)
     y = indexed[f"{gene}_label"].to_numpy(dtype=int)
-    outer_fold_ids = indexed[f"{gene}_fold"].to_numpy(dtype=int)
+    outer_fold_ids = indexed[fold_column].to_numpy(dtype=int)
     probabilities = np.full(len(y), np.nan)
     selection_rows: list[dict[str, Any]] = []
     candidate_rows: list[dict[str, Any]] = []
@@ -402,12 +417,25 @@ def evaluate_gene(
 
     for outer_fold in range(5):
         train_indices = np.flatnonzero(outer_fold_ids != outer_fold)
+        train_indices = subsample_training_positives(
+            train_indices,
+            y,
+            patient_ids,
+            gene=gene,
+            train_positives=train_positives,
+            subsample_seed=subsample_seed,
+        )
         test_indices = np.flatnonzero(outer_fold_ids == outer_fold)
         y_train = y[train_indices]
         y_test = y[test_indices]
         if len(np.unique(y_train)) != 2 or len(np.unique(y_test)) != 2:
             raise RuntimeError(
                 f"{gene} outer fold {outer_fold} lacks both classes"
+            )
+        if int(y_train.sum()) < inner_folds or int((1 - y_train).sum()) < inner_folds:
+            raise RuntimeError(
+                f"{gene} outer fold {outer_fold} has too few training samples "
+                f"per class for {inner_folds} inner folds"
             )
         inner = StratifiedKFold(
             n_splits=inner_folds,
@@ -464,7 +492,7 @@ def evaluate_gene(
         )
         probabilities[test_indices] = test_probabilities
         checkpoint_path = (
-            run_dir / "models" / f"{gene}_{method}_fold{outer_fold}.joblib"
+            models_dir / f"{gene}_{method}_fold{outer_fold}.joblib"
         )
         checkpoint = {
             "schema_version": 1,
@@ -474,6 +502,9 @@ def evaluate_gene(
             "gene": gene,
             "method": method,
             "outer_fold": outer_fold,
+            "fold_scheme": fold_scheme,
+            "train_positives": train_positives,
+            "subsample_seed": subsample_seed if train_positives else None,
             "train_patient_ids": [
                 patient_ids[index] for index in train_indices
             ],
@@ -495,7 +526,10 @@ def evaluate_gene(
                 "gene": gene,
                 "method": method,
                 "outer_fold": outer_fold,
+                "fold_scheme": fold_scheme,
                 "n_train": len(train_indices),
+                "n_train_positive": int(y_train.sum()),
+                "train_positives_cap": train_positives,
                 "n_test": len(test_indices),
                 "test_positives": int(y_test.sum()),
                 "model": winner["model"],
@@ -528,6 +562,11 @@ def evaluate_gene(
             "run_id": run_id,
             "cohort_id": cohort_id,
             "extraction_id": extraction_id,
+            "fold_scheme": fold_scheme,
+            "train_positives_cap": train_positives,
+            "subsample_seed": (
+                subsample_seed if train_positives is not None else None
+            ),
         }
     )
     validate_oof_frame(
@@ -537,6 +576,7 @@ def evaluate_gene(
         run_id=run_id,
         gene=gene,
         method=method,
+        fold_column=fold_column,
     )
     return (
         oof,
@@ -550,15 +590,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", required=True)
     parser.add_argument(
-        "--method", required=True, choices=("LongNet", "MeanPool")
+        "--method", required=True, choices=CLASSICAL_METHODS
     )
     parser.add_argument(
         "--embeddings",
         required=True,
-        help="LongNet_embeddings.csv or MeanPool_embeddings.csv",
+        help="<Method>_embeddings.csv from the extraction directory",
     )
     parser.add_argument("--genes", default=",".join(GENES))
-    parser.add_argument("--reductions", default=",".join(REDUCTION_CONFIGS))
+    parser.add_argument(
+        "--reductions",
+        default="",
+        help="Defaults to the method's full reduction grid",
+    )
     parser.add_argument(
         "--models",
         default="",
@@ -567,6 +611,29 @@ def main() -> None:
     parser.add_argument("--inner-folds", type=int, default=5)
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--fold-scheme",
+        choices=("random", "site"),
+        default="random",
+        help="site uses site-grouped outer folds (site-confound diagnostic)",
+    )
+    parser.add_argument(
+        "--train-positives",
+        type=int,
+        default=None,
+        help="Cap positives per outer-training partition (learning curves)",
+    )
+    parser.add_argument(
+        "--subsample-seed",
+        type=int,
+        default=0,
+        help="Seed for the positive-subsampling priority order",
+    )
+    parser.add_argument(
+        "--sanity-labels",
+        default="data/cohorts/sanity_343.csv",
+        help="EGFR/STK11 table used when sanity genes are requested",
+    )
     args = parser.parse_args()
 
     run_dir, run_manifest = load_run_manifest(args.run_dir)
@@ -598,11 +665,24 @@ def main() -> None:
         label="Extraction code",
     )
     genes = tuple(item.strip() for item in args.genes.split(",") if item.strip())
-    if set(genes) - set(GENES):
-        raise SystemExit(f"Unknown genes: {sorted(set(genes) - set(GENES))}")
+    known_genes = set(GENES) | set(SANITY_GENES)
+    if set(genes) - known_genes:
+        raise SystemExit(f"Unknown genes: {sorted(set(genes) - known_genes)}")
+    sanity_requested = tuple(gene for gene in genes if gene in SANITY_GENES)
+    if sanity_requested:
+        if args.fold_scheme != "random":
+            raise SystemExit("Sanity genes only support the random fold scheme")
+        sanity = load_sanity_table(
+            repo_root / args.sanity_labels, cohort=cohort, cohort_id=cohort_id
+        )
+        cohort = cohort.merge(
+            sanity.drop(columns=["cohort_id"]),
+            on="patient_id",
+            validate="one_to_one",
+        )
     reductions = tuple(
         item.strip() for item in args.reductions.split(",") if item.strip()
-    )
+    ) or expected_reductions(args.method)
     for config in reductions:
         parse_reduction_config(config)
     model_names = [
@@ -611,13 +691,65 @@ def main() -> None:
     specs = selected_model_specs(model_names or None)
     if not 2 <= args.inner_folds <= 5:
         raise SystemExit("--inner-folds must be between 2 and 5")
+    if args.train_positives is not None and args.train_positives < args.inner_folds:
+        raise SystemExit(
+            "--train-positives must be at least --inner-folds"
+        )
+
+    # A full-grid profile is eligible for the primary analysis (any seed;
+    # seed 42 is the publishable one). Everything else is a diagnostic and
+    # is routed to a separate namespace so it can never collide with or be
+    # mistaken for primary out-of-fold results.
+    full_grid = (
+        set(genes) == set(GENES)
+        and set(reductions) == set(expected_reductions(args.method))
+        and not model_names
+        and args.inner_folds == 5
+        and args.fold_scheme == "random"
+        and args.train_positives is None
+    )
+    descriptor_parts: list[str] = []
+    if set(genes) != set(GENES):
+        descriptor_parts.append("genes-" + "-".join(genes))
+    if args.fold_scheme != "random":
+        descriptor_parts.append(args.fold_scheme)
+    if args.train_positives is not None:
+        descriptor_parts.append(f"tp{args.train_positives}-s{args.subsample_seed}")
+    if (
+        set(reductions) != set(expected_reductions(args.method))
+        or model_names
+        or args.inner_folds != 5
+    ):
+        descriptor_parts.append(
+            "grid-"
+            + stable_json_hash(
+                {
+                    "reductions": sorted(reductions),
+                    "models": sorted(model_names),
+                    "inner_folds": args.inner_folds,
+                }
+            )[:8]
+        )
+    descriptor = "-".join(descriptor_parts) if descriptor_parts else "primary"
+    if full_grid:
+        oof_dir = run_dir / "oof"
+        models_dir = run_dir / "models"
+        logs_dir = run_dir / "logs"
+        artifact_prefix = ""
+    else:
+        namespace = run_dir / "diagnostics" / descriptor
+        oof_dir = namespace / "oof"
+        models_dir = namespace / "models"
+        logs_dir = namespace / "logs"
+        artifact_prefix = f"diagnostic:{descriptor}:"
+        log.info("Diagnostic profile; writing under %s", namespace)
 
     all_selections: list[pd.DataFrame] = []
     all_candidates: list[pd.DataFrame] = []
     all_failures: list[pd.DataFrame] = []
     for gene in genes:
         log.info("Starting %s/%s", gene, args.method)
-        oof_path = run_dir / "oof" / f"{gene}_{args.method}_oof.csv"
+        oof_path = oof_dir / f"{gene}_{args.method}_oof.csv"
         if oof_path.exists():
             raise SystemExit(f"Refusing to overwrite immutable OOF: {oof_path}")
         (oof, selections, candidates, checkpoints), failures = evaluate_gene(
@@ -633,20 +765,23 @@ def main() -> None:
             reductions=reductions,
             inner_folds=args.inner_folds,
             n_jobs=args.n_jobs,
-            run_dir=run_dir,
+            models_dir=models_dir,
             seed=args.seed,
+            fold_scheme=args.fold_scheme,
+            train_positives=args.train_positives,
+            subsample_seed=args.subsample_seed,
         )
         atomic_write_csv(oof_path, oof)
         register_artifact(
             run_dir,
-            f"oof:{gene}:{args.method}",
+            f"{artifact_prefix}oof:{gene}:{args.method}",
             oof_path,
             metadata={"extraction_id": extraction_id},
         )
         for checkpoint in checkpoints:
             register_artifact(
                 run_dir,
-                f"checkpoint:{checkpoint.stem}",
+                f"{artifact_prefix}checkpoint:{checkpoint.stem}",
                 checkpoint,
             )
         all_selections.append(selections)
@@ -654,9 +789,9 @@ def main() -> None:
         if not failures.empty:
             all_failures.append(failures)
 
-    selection_path = run_dir / "models" / f"{args.method}_selection.csv"
-    candidate_path = run_dir / "models" / f"{args.method}_inner_candidates.csv"
-    failure_path = run_dir / "logs" / f"{args.method}_candidate_failures.csv"
+    selection_path = models_dir / f"{args.method}_selection.csv"
+    candidate_path = models_dir / f"{args.method}_inner_candidates.csv"
+    failure_path = logs_dir / f"{args.method}_candidate_failures.csv"
     atomic_write_csv(selection_path, pd.concat(all_selections, ignore_index=True))
     atomic_write_csv(candidate_path, pd.concat(all_candidates, ignore_index=True))
     if all_failures:
@@ -673,29 +808,39 @@ def main() -> None:
             ]
         )
     atomic_write_csv(failure_path, failure_frame)
-    register_artifact(run_dir, f"selection:{args.method}", selection_path)
-    register_artifact(run_dir, f"candidates:{args.method}", candidate_path)
-    register_artifact(run_dir, f"failures:{args.method}", failure_path)
-
-    publishable_profile = (
-        set(genes) == set(GENES)
-        and set(reductions) == set(REDUCTION_CONFIGS)
-        and not model_names
-        and args.inner_folds == 5
-        and args.seed == 42
+    register_artifact(
+        run_dir, f"{artifact_prefix}selection:{args.method}", selection_path
     )
+    register_artifact(
+        run_dir, f"{artifact_prefix}candidates:{args.method}", candidate_path
+    )
+    register_artifact(
+        run_dir, f"{artifact_prefix}failures:{args.method}", failure_path
+    )
+
+    publishable_profile = full_grid and args.seed == 42
     completed = set(run_manifest.get("completed_methods", []))
-    if publishable_profile:
+    if full_grid:
         completed.add(args.method)
     evaluations = dict(run_manifest.get("evaluations", {}))
-    evaluations[args.method] = {
+    profile_key = (
+        args.method if full_grid else f"{args.method}:{descriptor}"
+    )
+    evaluations[profile_key] = {
         "extraction_id": extraction_id,
         "genes": list(genes),
         "reductions": list(reductions),
         "models": [spec.name for spec in specs],
         "inner_folds": args.inner_folds,
         "seed": args.seed,
+        "fold_scheme": args.fold_scheme,
+        "train_positives": args.train_positives,
+        "subsample_seed": (
+            args.subsample_seed if args.train_positives is not None else None
+        ),
+        "full_grid": full_grid,
         "publishable_profile": publishable_profile,
+        "descriptor": descriptor,
         "candidate_failures": len(failure_frame),
     }
     update_run_manifest(
@@ -706,8 +851,9 @@ def main() -> None:
         },
     )
     log.info(
-        "Completed %s nested evaluation; publishable_profile=%s",
+        "Completed %s nested evaluation; full_grid=%s publishable_profile=%s",
         args.method,
+        full_grid,
         publishable_profile,
     )
 

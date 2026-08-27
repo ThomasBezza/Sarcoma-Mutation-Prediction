@@ -8,7 +8,7 @@
       "PIK3CA": 27,
       "TP53": 214
     },
-    "sha256": "02ae8a358cff4f77ee9c1467c49812b3104a86a8509d986692b4b23879256365",
+    "sha256": "1580211513562fbae52fa3194d54c9433319da2600eb1a5b34417c510bacb04c",
     "triple_wt": 109
   },
   "cohort_471": {
@@ -19,13 +19,93 @@
       "PIK3CA": 27,
       "TP53": 245
     },
-    "sha256": "0d163ca99bec98630b5a78280794af94673981262f06b9e6c1e424b913a4d40e"
+    "sha256": "ac8be1ac4603268abb4ff24462fb785bdca941d398a008999096831d36b71a7b"
   },
   "cohort_471_preserves_cohort_343_folds": true,
-  "created_at": "2026-08-11T15:44:19+00:00",
+  "created_at": "2026-08-26T05:06:40+00:00",
+  "exclusion_balance_chi_square": {
+    "cohort_343_vs_rest_of_cohort_471": [
+      {
+        "chi2": 52.898869,
+        "dof": 1,
+        "gene": "TP53",
+        "n_excluded": 128,
+        "n_included": 343,
+        "p_value": 0.0,
+        "positives_excluded": 31,
+        "positives_included": 214
+      },
+      {
+        "chi2": 9.281468,
+        "dof": 1,
+        "gene": "PIK3CA",
+        "n_excluded": 128,
+        "n_included": 343,
+        "p_value": 0.002315,
+        "positives_excluded": 0,
+        "positives_included": 27
+      },
+      {
+        "chi2": 14.406002,
+        "dof": 1,
+        "gene": "NTRK3",
+        "n_excluded": 128,
+        "n_included": 343,
+        "p_value": 0.000147,
+        "positives_excluded": 0,
+        "positives_included": 39
+      }
+    ],
+    "cohort_471_vs_labeled_without_slides": [
+      {
+        "chi2": 0.0,
+        "dof": 1,
+        "gene": "TP53",
+        "n_excluded": 95,
+        "n_included": 471,
+        "p_value": 1.0,
+        "positives_excluded": 50,
+        "positives_included": 245
+      },
+      {
+        "chi2": 2.754029,
+        "dof": 1,
+        "gene": "PIK3CA",
+        "n_excluded": 95,
+        "n_included": 471,
+        "p_value": 0.09701,
+        "positives_excluded": 1,
+        "positives_included": 27
+      },
+      {
+        "chi2": 0.627014,
+        "dof": 1,
+        "gene": "NTRK3",
+        "n_excluded": 95,
+        "n_included": 471,
+        "p_value": 0.428453,
+        "positives_excluded": 5,
+        "positives_included": 39
+      }
+    ]
+  },
   "fold_seed": 42,
   "fold_strategy": "cohort_343 uses stratified 5-fold splits; cohort_471 preserves those splits and balances added patients",
+  "sanity_table": {
+    "n": 343,
+    "path": "data/cohorts/sanity_343.csv",
+    "positive_counts": {
+      "EGFR": 43,
+      "STK11": 46
+    },
+    "sha256": "619184bb6934a41978cfdd1fad750eb3f9826b43fcdb7054f0db04478a0698a0",
+    "source_labels": {
+      "path": "data/mutations/sanity_labels.csv",
+      "sha256": "848f9384b201474576c8755a60aab2a6643e6521b91aa6558d66185ce593373f"
+    }
+  },
   "schema_version": 1,
+  "site_fold_strategy": "deterministic greedy site-grouped folds; no tissue source site spans two folds; cohort_471 preserves cohort_343 site placements",
   "sources": {
     "mutations": {
       "path": "data/mutations/labels.csv",

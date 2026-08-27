@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 import numpy as np
-from sklearn.base import BaseEstimator, ClassifierMixin, clone
+from sklearn.base import BaseEstimator, ClassifierMixin, TransformerMixin, clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import (
@@ -27,6 +27,27 @@ try:
     from xgboost import XGBClassifier
 except ImportError:  # Delayed, explicit candidate failure when XGBoost is requested.
     XGBClassifier = None
+
+
+class IdentityReducer(BaseEstimator, TransformerMixin):
+    """No-op reducer for feature sets already below the reduction grid.
+
+    Used by the trivial-feature control (13 features), where PCA/UMAP to
+    50+ dimensions is impossible and unnecessary.
+    """
+
+    def fit(self, X: Any, y: Any = None) -> "IdentityReducer":
+        self.n_features_in_ = int(np.asarray(X).shape[1])
+        return self
+
+    def transform(self, X: Any) -> np.ndarray:
+        X = np.asarray(X)
+        if X.shape[1] != self.n_features_in_:
+            raise ValueError(
+                f"IdentityReducer saw {X.shape[1]} features, "
+                f"expected {self.n_features_in_}"
+            )
+        return X
 
 
 class BalancedSampleWeightMixin:
