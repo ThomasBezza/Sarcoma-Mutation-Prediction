@@ -25,7 +25,14 @@ from validation import atomic_write_csv, atomic_write_json, sha256_file, utc_now
 
 CBIOPORTAL_API = "https://www.cbioportal.org/api"
 REQUEST_TIMEOUT = 120
-ENTREZ_GENE_IDS = {"PIK3CA": 5290, "TP53": 7157, "NTRK3": 4916}
+ENTREZ_GENE_IDS = {
+    "PIK3CA": 5290,
+    "TP53": 7157,
+    "NTRK3": 4916,
+    # Sanity-check genes for the Coudray comparison.
+    "EGFR": 1956,
+    "STK11": 6794,
+}
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
@@ -218,6 +225,16 @@ def main() -> None:
     parser.add_argument(
         "--output", default="data/mutations/labels.csv"
     )
+    parser.add_argument(
+        "--audit-output",
+        default="",
+        help="Defaults to sample_audit.csv beside the output",
+    )
+    parser.add_argument(
+        "--provenance-output",
+        default="",
+        help="Defaults to provenance.json beside the output",
+    )
     parser.add_argument("--genes", default="PIK3CA,TP53,NTRK3")
     parser.add_argument("--study", default="luad_tcga_pan_can_atlas_2018")
     parser.add_argument(
@@ -258,8 +275,16 @@ def main() -> None:
         patient_labels = patient_labels[complete].copy()
 
     output_path = Path(args.output)
-    audit_path = output_path.parent / "sample_audit.csv"
-    provenance_path = output_path.parent / "provenance.json"
+    audit_path = (
+        Path(args.audit_output)
+        if args.audit_output
+        else output_path.parent / "sample_audit.csv"
+    )
+    provenance_path = (
+        Path(args.provenance_output)
+        if args.provenance_output
+        else output_path.parent / "provenance.json"
+    )
     atomic_write_csv(output_path, patient_labels)
     atomic_write_csv(audit_path, sample_audit)
     provenance = {

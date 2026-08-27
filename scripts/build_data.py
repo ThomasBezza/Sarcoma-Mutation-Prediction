@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Build the 343- and 471-patient TCGA-LUAD datasets."""
+"""Build the 343- and 471-patient TCGA-LUAD datasets.
+
+Besides the primary stratified random folds, every cohort carries
+site-grouped folds (no TCGA tissue source site spans two folds) for the
+site-confound analysis, and the provenance records chi-square tests of
+label balance for every exclusion step. When EGFR/STK11 sanity labels
+exist, a cohort-bound sanity table is emitted as well.
+"""
 
 from __future__ import annotations
 
@@ -9,14 +16,18 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.stats import chi2_contingency
 from sklearn.model_selection import StratifiedKFold
 
 from validation import (
     GENES,
+    SANITY_GENES,
     atomic_write_csv,
     atomic_write_json,
     compute_cohort_id,
+    load_sanity_table,
     sha256_file,
+    tissue_source_site,
     utc_now,
     validate_cohort,
 )
@@ -155,6 +166,82 @@ def assign_gene_folds(
     return output
 
 
+def site_grouped_folds(
+    labels: np.ndarray,
+    sites: np.ndarray,
+    *,
+    n_splits: int,
+    fixed_site_to_fold: dict[str, int] | None = None,
+) -> np.ndarray:
+    """Assign whole sites to folds, balancing positives then patients.
+
+    The assignment is a deterministic greedy pass over sites ordered by
+    descending positive count, descending size, then site code. When a fixed
+    site-to-fold map is given (471 preserving 343), those sites keep their
+    folds and only new sites are placed.
+    """
+    labels = np.asarray(labels, dtype=int)
+    sites = np.asarray(sites, dtype=str)
+    fold_ids = np.full(len(labels), -1, dtype=int)
+    fixed = dict(fixed_site_to_fold or {})
+    for site, fold in fixed.items():
+        fold_ids[sites == site] = fold
+
+    summaries = []
+    for site in np.unique(sites):
+        if site in fixed:
+            continue
+        members = sites == site
+        summaries.append(
+            (int(labels[members].sum()), int(members.sum()), site)
+        )
+    summaries.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    for site_positives, site_total, site in summaries:
+        positive_counts = [
+            int(labels[(fold_ids == fold)].sum()) for fold in range(n_splits)
+        ]
+        total_counts = [
+            int((fold_ids == fold).sum()) for fold in range(n_splits)
+        ]
+        selected = min(
+            range(n_splits),
+            key=lambda fold: (positive_counts[fold], total_counts[fold], fold),
+        )
+        fold_ids[sites == site] = selected
+    if (fold_ids < 0).any():
+        raise RuntimeError("Failed to assign every site fold")
+    for fold in range(n_splits):
+        fold_labels = labels[fold_ids == fold]
+        if len(np.unique(fold_labels)) != 2:
+            raise ValueError(
+                f"Site-grouped fold {fold} lacks both classes; "
+                "site grouping is infeasible for this gene"
+            )
+    return fold_ids
+
+
+def assign_site_folds(
+    frame: pd.DataFrame,
+    *,
+    n_splits: int,
+    fixed_site_maps: dict[str, dict[str, int]] | None = None,
+) -> tuple[pd.DataFrame, dict[str, dict[str, int]]]:
+    output = frame.copy()
+    site_maps: dict[str, dict[str, int]] = {}
+    for gene in GENES:
+        labels = output[f"{gene}_label"].astype(int).to_numpy()
+        sites = output["tissue_source_site"].astype(str).to_numpy()
+        fixed = (fixed_site_maps or {}).get(gene)
+        fold_ids = site_grouped_folds(
+            labels, sites, n_splits=n_splits, fixed_site_to_fold=fixed
+        )
+        output[f"{gene}_site_fold"] = fold_ids
+        site_maps[gene] = {
+            site: int(fold_ids[sites == site][0]) for site in np.unique(sites)
+        }
+    return output, site_maps
+
+
 def build_cohort(
     merged: pd.DataFrame,
     patient_ids: set[str],
@@ -162,7 +249,8 @@ def build_cohort(
     cohort_name: str,
     fold_seed: int,
     fixed_folds: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+    fixed_site_maps: dict[str, dict[str, int]] | None = None,
+) -> tuple[pd.DataFrame, dict[str, dict[str, int]]]:
     cohort = merged[merged["patient_id"].isin(patient_ids)].copy()
     missing = sorted(patient_ids - set(cohort["patient_id"]))
     if missing:
@@ -181,6 +269,9 @@ def build_cohort(
     cohort["cohort_name"] = cohort_name
     cohort["included"] = True
     cohort["exclusion_reason"] = ""
+    cohort["tissue_source_site"] = cohort["patient_id"].astype(str).map(
+        tissue_source_site
+    )
     cohort["slide_path"] = cohort["filename"].map(
         lambda filename: f"data/slides/{filename}"
     )
@@ -203,6 +294,7 @@ def build_cohort(
         "label_source",
         "slide_source",
         "fold_seed",
+        "tissue_source_site",
     ]
     keep += [f"{gene}_label" for gene in GENES]
     cohort = assign_gene_folds(
@@ -211,9 +303,12 @@ def build_cohort(
         seed=fold_seed,
         fixed_folds=fixed_folds,
     )
+    cohort, site_maps = assign_site_folds(
+        cohort, n_splits=5, fixed_site_maps=fixed_site_maps
+    )
     cohort_id = compute_cohort_id(cohort)
     cohort.insert(0, "cohort_id", cohort_id)
-    return cohort
+    return cohort, site_maps
 
 
 def make_audit_table(
@@ -239,6 +334,97 @@ def make_audit_table(
         else ""
     )
     return audit.sort_values("patient_id").reset_index(drop=True)
+
+
+def exclusion_chi_square(
+    merged: pd.DataFrame,
+    included_ids: set[str],
+    excluded_ids: set[str],
+) -> list[dict[str, float | int | str]]:
+    """Chi-square label balance between included and excluded patients."""
+    results: list[dict[str, float | int | str]] = []
+    included = merged[merged["patient_id"].isin(included_ids)]
+    excluded = merged[merged["patient_id"].isin(excluded_ids)]
+    for gene in GENES:
+        table = np.asarray(
+            [
+                [
+                    int((included[gene] == 1).sum()),
+                    int((included[gene] == 0).sum()),
+                ],
+                [
+                    int((excluded[gene] == 1).sum()),
+                    int((excluded[gene] == 0).sum()),
+                ],
+            ]
+        )
+        chi2, p_value, dof, _ = chi2_contingency(table, correction=True)
+        results.append(
+            {
+                "gene": gene,
+                "chi2": round(float(chi2), 6),
+                "p_value": round(float(p_value), 6),
+                "dof": int(dof),
+                "n_included": int(len(included)),
+                "n_excluded": int(len(excluded)),
+                "positives_included": int(table[0, 0]),
+                "positives_excluded": int(table[1, 0]),
+            }
+        )
+    return results
+
+
+def build_sanity_table(
+    sanity_labels_path: Path,
+    cohort: pd.DataFrame,
+    cohort_id: str,
+    *,
+    fold_seed: int,
+) -> pd.DataFrame:
+    """Bind EGFR/STK11 labels to the analysis cohort with stratified folds."""
+    frame = pd.read_csv(sanity_labels_path)
+    required = {"patient_id"}
+    required.update(SANITY_GENES)
+    required.update(f"{gene}_profiled" for gene in SANITY_GENES)
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError(f"Sanity label table missing columns: {missing}")
+    if frame["patient_id"].duplicated().any():
+        raise ValueError("Sanity label table duplicates patients")
+    cohort_ids = cohort["patient_id"].astype(str)
+    subset = frame[frame["patient_id"].isin(cohort_ids)].copy()
+    uncovered = sorted(set(cohort_ids) - set(subset["patient_id"].astype(str)))
+    if uncovered:
+        raise ValueError(
+            f"Sanity labels miss {len(uncovered)} cohort patients: {uncovered[:10]}"
+        )
+    for gene in SANITY_GENES:
+        if not subset[f"{gene}_profiled"].astype(bool).all():
+            raise ValueError(f"Sanity table contains unprofiled {gene} patients")
+        if subset[gene].isna().any() or not subset[gene].isin([0, 1]).all():
+            raise ValueError(f"{gene} sanity labels are not complete binary values")
+
+    output = subset.sort_values("patient_id").reset_index(drop=True)
+    output = output.rename(columns={gene: f"{gene}_label" for gene in SANITY_GENES})
+    for gene_index, gene in enumerate(SANITY_GENES):
+        labels = output[f"{gene}_label"].astype(int).to_numpy()
+        if min(int((labels == 0).sum()), int((labels == 1).sum())) < 5:
+            raise ValueError(f"{gene} has too few samples for five folds")
+        splitter = StratifiedKFold(
+            n_splits=5, shuffle=True, random_state=fold_seed + 500 + gene_index
+        )
+        fold_ids = np.full(len(output), -1, dtype=int)
+        for fold, (_, test_index) in enumerate(
+            splitter.split(output["patient_id"], labels)
+        ):
+            fold_ids[test_index] = fold
+        output[f"{gene}_fold"] = fold_ids
+    keep = ["patient_id"]
+    for gene in SANITY_GENES:
+        keep += [f"{gene}_label", f"{gene}_fold"]
+    output = output[keep]
+    output.insert(0, "cohort_id", cohort_id)
+    return output
 
 
 def main() -> None:
@@ -271,6 +457,15 @@ def main() -> None:
         "--provenance-output",
         default="data/cohorts/provenance.json",
     )
+    parser.add_argument(
+        "--sanity-mutations",
+        default="data/mutations/sanity_labels.csv",
+        help="Optional EGFR/STK11 labels; skipped when the file is absent",
+    )
+    parser.add_argument(
+        "--sanity-output",
+        default="data/cohorts/sanity_343.csv",
+    )
     parser.add_argument("--fold-seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -288,18 +483,19 @@ def main() -> None:
         validate="one_to_one",
     )
     cohort_471_ids = set(merged.loc[merged["slide_uuid"].notna(), "patient_id"])
-    cohort_343 = build_cohort(
+    cohort_343, site_maps_343 = build_cohort(
         merged,
         cohort_343_ids,
         cohort_name="cohort_343",
         fold_seed=args.fold_seed,
     )
-    cohort_471 = build_cohort(
+    cohort_471, _ = build_cohort(
         merged,
         cohort_471_ids,
         cohort_name="cohort_471",
         fold_seed=args.fold_seed,
         fixed_folds=cohort_343,
+        fixed_site_maps=site_maps_343,
     )
     cohort_343_id = validate_cohort(
         cohort_343, expected_n=343, expected_triple_wt=109
@@ -329,6 +525,46 @@ def main() -> None:
     atomic_write_csv(args.cohort_343_output, cohort_343)
     atomic_write_csv(args.cohort_471_output, cohort_471)
     atomic_write_csv(args.audit_output, audit)
+
+    labeled_ids = set(merged["patient_id"].astype(str))
+    exclusion_balance = {
+        "cohort_343_vs_rest_of_cohort_471": exclusion_chi_square(
+            merged, cohort_343_ids, cohort_471_ids - cohort_343_ids
+        ),
+        "cohort_471_vs_labeled_without_slides": exclusion_chi_square(
+            merged, cohort_471_ids, labeled_ids - cohort_471_ids
+        ),
+    }
+
+    sanity_path = Path(args.sanity_mutations)
+    sanity_provenance: dict[str, object] | None = None
+    if sanity_path.exists():
+        sanity = build_sanity_table(
+            sanity_path,
+            cohort_343,
+            cohort_343_id,
+            fold_seed=args.fold_seed,
+        )
+        atomic_write_csv(args.sanity_output, sanity)
+        load_sanity_table(
+            args.sanity_output,
+            cohort=cohort_343,
+            cohort_id=cohort_343_id,
+        )
+        sanity_provenance = {
+            "path": str(args.sanity_output),
+            "sha256": sha256_file(args.sanity_output),
+            "source_labels": {
+                "path": str(sanity_path),
+                "sha256": sha256_file(sanity_path),
+            },
+            "positive_counts": {
+                gene: int(sanity[f"{gene}_label"].sum())
+                for gene in SANITY_GENES
+            },
+            "n": len(sanity),
+        }
+
     provenance = {
         "schema_version": 1,
         "created_at": utc_now(),
@@ -337,6 +573,12 @@ def main() -> None:
             "cohort_343 uses stratified 5-fold splits; cohort_471 preserves "
             "those splits and balances added patients"
         ),
+        "site_fold_strategy": (
+            "deterministic greedy site-grouped folds; no tissue source site "
+            "spans two folds; cohort_471 preserves cohort_343 site placements"
+        ),
+        "exclusion_balance_chi_square": exclusion_balance,
+        "sanity_table": sanity_provenance,
         "cohort_471_preserves_cohort_343_folds": True,
         "cohort_343": {
             "cohort_id": cohort_343_id,

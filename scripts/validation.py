@@ -22,12 +22,63 @@ import pandas as pd
 
 SCHEMA_VERSION = 1
 GENES = ("TP53", "PIK3CA", "NTRK3")
-METHODS = ("LongNet", "MeanPool", "AbMIL", "CLAM_SB", "TransMIL")
+# Sanity-check genes (Coudray comparison). Labels and folds live in a separate
+# sanity table so the primary cohort files and cohort IDs stay untouched.
+SANITY_GENES = ("EGFR", "STK11")
+CLASSICAL_METHODS = (
+    "LongNet",
+    "MeanPool",
+    "MeanPool768",
+    "LongNetShuffled",
+    "Trivial",
+)
+MIL_METHODS = ("AbMIL", "CLAM_SB", "TransMIL")
+METHODS = CLASSICAL_METHODS + MIL_METHODS
+# Controls that share LongNet's frozen tile features and training regime.
+# LongNet is compared against these to decide the spatial-context claim;
+# from-scratch MIL models are reported as context, never as that baseline.
+MATCHED_CONTROL_METHODS = ("MeanPool768", "LongNetShuffled")
+METHOD_FEATURE_DIMENSIONS = {
+    "LongNet": 768,
+    "MeanPool": 1536,
+    "MeanPool768": 768,
+    "LongNetShuffled": 768,
+    "Trivial": 13,
+}
+# Order is the on-disk feature order of Trivial_embeddings.csv.
+TRIVIAL_FEATURE_NAMES = (
+    "candidate_tile_count",
+    "selected_tile_count",
+    "tissue_fraction_mean",
+    "tissue_fraction_std",
+    "tile_mean_r_mean",
+    "tile_mean_g_mean",
+    "tile_mean_b_mean",
+    "tile_mean_r_std",
+    "tile_mean_g_std",
+    "tile_mean_b_std",
+    "tile_std_r_mean",
+    "tile_std_g_mean",
+    "tile_std_b_mean",
+)
 REDUCTION_CONFIGS = tuple(
     f"{method}_{dimension}"
     for method in ("pca", "umap")
     for dimension in (50, 64, 100, 128, 150, 200)
 )
+# The 13-d trivial control cannot support the high-dimensional grid.
+TRIVIAL_REDUCTIONS = ("identity", "pca_4", "pca_8")
+FOLD_SCHEMES = ("random", "site")
+
+
+def expected_reductions(method: str) -> tuple[str, ...]:
+    return TRIVIAL_REDUCTIONS if method == "Trivial" else REDUCTION_CONFIGS
+
+
+def fold_column_name(gene: str, fold_scheme: str = "random") -> str:
+    if fold_scheme not in FOLD_SCHEMES:
+        raise ValidationError(f"Unknown fold scheme: {fold_scheme!r}")
+    return f"{gene}_fold" if fold_scheme == "random" else f"{gene}_site_fold"
 GIGAPATH_COMMIT = "3505f87e197d167522be491bb3f18fb5a08ca584"
 GIGAPATH_PATCH = Path(
     "third_party_patches/prov-gigapath-lambda-local-edits.patch"
@@ -208,6 +259,9 @@ def atomic_write_csv(path: str | Path, frame: pd.DataFrame, **kwargs: Any) -> No
 
 
 def compute_cohort_id(frame: pd.DataFrame) -> str:
+    # The identity hash intentionally covers only patients, slides, labels,
+    # and the primary random folds, so adding metadata columns (site,
+    # site folds) never silently re-identifies a cohort.
     required = ["patient_id", "slide_uuid"]
     required += [f"{gene}_label" for gene in GENES]
     required += [f"{gene}_fold" for gene in GENES]
@@ -223,6 +277,15 @@ def compute_cohort_id(frame: pd.DataFrame) -> str:
     return stable_json_hash(records)[:16]
 
 
+def tissue_source_site(patient_id: str) -> str:
+    parts = str(patient_id).split("-")
+    if len(parts) < 3 or not parts[1]:
+        raise ValidationError(
+            f"Cannot derive a tissue source site from {patient_id!r}"
+        )
+    return parts[1]
+
+
 def validate_cohort(
     frame: pd.DataFrame,
     *,
@@ -236,9 +299,11 @@ def validate_cohort(
         "cohort_name",
         "included",
         "exclusion_reason",
+        "tissue_source_site",
     }
     required.update(f"{gene}_label" for gene in GENES)
     required.update(f"{gene}_fold" for gene in GENES)
+    required.update(f"{gene}_site_fold" for gene in GENES)
     missing = sorted(required - set(frame.columns))
     if missing:
         raise ValidationError(f"Cohort missing columns: {missing}")
@@ -260,16 +325,38 @@ def validate_cohort(
     if frame["exclusion_reason"].fillna("").astype(str).str.strip().ne("").any():
         raise ValidationError("Included cohort rows must not have an exclusion reason")
 
+    expected_sites = frame["patient_id"].astype(str).map(tissue_source_site)
+    if not frame["tissue_source_site"].astype(str).equals(expected_sites):
+        raise ValidationError(
+            "tissue_source_site does not match the TCGA barcode site field"
+        )
+
     for gene in GENES:
         labels = frame[f"{gene}_label"]
-        folds = frame[f"{gene}_fold"]
         if labels.isna().any() or not labels.isin([0, 1]).all():
             raise ValidationError(f"{gene} labels must be complete binary values")
-        if folds.isna().any() or not folds.isin(range(5)).all():
-            raise ValidationError(f"{gene} folds must be complete integers 0..4")
-        fold_table = pd.crosstab(folds, labels)
-        if set(fold_table.index) != set(range(5)) or set(fold_table.columns) != {0, 1}:
-            raise ValidationError(f"{gene} folds are not five-fold stratified partitions")
+        for scheme in FOLD_SCHEMES:
+            folds = frame[fold_column_name(gene, scheme)]
+            if folds.isna().any() or not folds.isin(range(5)).all():
+                raise ValidationError(
+                    f"{gene} {scheme} folds must be complete integers 0..4"
+                )
+            fold_table = pd.crosstab(folds, labels)
+            if set(fold_table.index) != set(range(5)) or set(
+                fold_table.columns
+            ) != {0, 1}:
+                raise ValidationError(
+                    f"{gene} {scheme} folds are not five-fold partitions "
+                    "containing both classes"
+                )
+        site_folds = frame.groupby("tissue_source_site")[
+            fold_column_name(gene, "site")
+        ].nunique()
+        if (site_folds > 1).any():
+            leaking = sorted(site_folds[site_folds > 1].index.astype(str))
+            raise ValidationError(
+                f"{gene} site folds split sites across folds: {leaking}"
+            )
 
     if expected_n is not None and len(frame) != expected_n:
         raise ValidationError(f"Expected {expected_n} patients, found {len(frame)}")
@@ -308,6 +395,104 @@ def load_cohort(
         expected_triple_wt=expected_triple_wt,
     )
     return frame, cohort_id
+
+
+def subsample_training_positives(
+    train_indices: np.ndarray,
+    labels: np.ndarray,
+    patient_ids: Iterable[str],
+    *,
+    gene: str,
+    train_positives: int | None,
+    subsample_seed: int,
+) -> np.ndarray:
+    """Cap positives in one outer-training partition for learning curves.
+
+    A single global priority order over positive patients (seeded only by
+    the subsample seed and gene) decides which positives are kept, so the
+    retained patients agree across folds and across classical and MIL
+    scripts. Negatives and the outer test fold are never touched.
+    """
+    train_indices = np.asarray(train_indices)
+    if train_positives is None:
+        return train_indices
+    if train_positives < 1:
+        raise ValidationError("train_positives must be a positive integer")
+    labels = np.asarray(labels, dtype=int)
+    ids = [str(item) for item in patient_ids]
+    digest = hashlib.sha256(
+        f"train-positives-v1:{subsample_seed}:{gene}".encode("utf-8")
+    ).digest()
+    rng = np.random.default_rng(int.from_bytes(digest[:8], "big"))
+    positive_ids = sorted(ids[index] for index in np.flatnonzero(labels == 1))
+    priority = {
+        patient: rank
+        for rank, patient in enumerate(rng.permutation(positive_ids))
+    }
+    train_positive = [
+        index for index in train_indices if labels[index] == 1
+    ]
+    if len(train_positive) <= train_positives:
+        return train_indices
+    kept = set(
+        sorted(train_positive, key=lambda index: priority[ids[index]])[
+            :train_positives
+        ]
+    )
+    filtered = np.asarray(
+        [
+            index
+            for index in train_indices
+            if labels[index] == 0 or index in kept
+        ],
+        dtype=train_indices.dtype,
+    )
+    return filtered
+
+
+def load_sanity_table(
+    path: str | Path,
+    *,
+    cohort: pd.DataFrame,
+    cohort_id: str,
+) -> pd.DataFrame:
+    """Load EGFR/STK11 sanity labels bound to one exact cohort."""
+    path = Path(path)
+    if not path.exists():
+        raise ValidationError(f"Sanity gene table does not exist: {path}")
+    frame = pd.read_csv(path)
+    required = {"patient_id", "cohort_id"}
+    required.update(f"{gene}_label" for gene in SANITY_GENES)
+    required.update(f"{gene}_fold" for gene in SANITY_GENES)
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValidationError(f"Sanity table missing columns: {missing}")
+    if set(frame["cohort_id"].astype(str)) != {cohort_id}:
+        raise ValidationError("Sanity table is bound to a different cohort")
+    expected_ids = set(cohort["patient_id"].astype(str))
+    observed_ids = set(frame["patient_id"].astype(str))
+    if observed_ids != expected_ids or frame["patient_id"].duplicated().any():
+        raise ValidationError(
+            "Sanity table must cover the cohort exactly once per patient"
+        )
+    for gene in SANITY_GENES:
+        labels = frame[f"{gene}_label"]
+        folds = frame[f"{gene}_fold"]
+        if labels.isna().any() or not labels.isin([0, 1]).all():
+            raise ValidationError(
+                f"{gene} sanity labels must be complete binary values"
+            )
+        if folds.isna().any() or not folds.isin(range(5)).all():
+            raise ValidationError(f"{gene} sanity folds must be integers 0..4")
+        fold_table = pd.crosstab(folds, labels)
+        if set(fold_table.index) != set(range(5)) or set(
+            fold_table.columns
+        ) != {0, 1}:
+            raise ValidationError(
+                f"{gene} sanity folds are not five-fold partitions "
+                "containing both classes"
+            )
+    return frame
 
 
 def require_extraction_dir(
@@ -349,11 +534,11 @@ def validate_extraction(
     require_extraction_provenance(provenance, repo_root=root)
 
     artifacts = provenance.get("artifacts", {})
-    required_files = {
-        "manifest_sha256": manifest_path,
-        "longnet_sha256": directory / "LongNet_embeddings.csv",
-        "meanpool_sha256": directory / "MeanPool_embeddings.csv",
-    }
+    required_files = {"manifest_sha256": manifest_path}
+    for method in CLASSICAL_METHODS:
+        required_files[f"{method.lower()}_sha256"] = (
+            directory / f"{method}_embeddings.csv"
+        )
     for key, path in required_files.items():
         if not path.is_file() or artifacts.get(key) != sha256_file(path):
             raise ValidationError(f"Extraction artifact mismatch: {key}")
@@ -506,7 +691,9 @@ def validate_oof_frame(
     gene: str,
     method: str,
     require_complete: bool = True,
+    fold_column: str | None = None,
 ) -> None:
+    fold_column = fold_column or f"{gene}_fold"
     missing = sorted(set(REQUIRED_OOF_COLUMNS) - set(frame.columns))
     if missing:
         raise ValidationError(f"{gene}/{method} OOF missing columns: {missing}")
@@ -536,11 +723,11 @@ def validate_oof_frame(
         raise ValidationError(f"{gene}/{method} probabilities must be finite in [0, 1]")
 
     expected = cohort[
-        ["patient_id", f"{gene}_label", f"{gene}_fold"]
+        ["patient_id", f"{gene}_label", fold_column]
     ].rename(
         columns={
             f"{gene}_label": "expected_label",
-            f"{gene}_fold": "expected_fold",
+            fold_column: "expected_fold",
         }
     )
     observed_ids = set(frame["patient_id"].astype(str))
@@ -590,33 +777,62 @@ def validate_registered_artifact(
 
 
 def require_publishable_evaluations(
-    manifest: dict[str, Any], methods: Iterable[str]
+    manifest: dict[str, Any],
+    methods: Iterable[str],
+    *,
+    expected_seed: int | None = 42,
 ) -> str:
+    """Validate full-grid evaluation profiles for every required method.
+
+    ``expected_seed=42`` enforces the primary publishable profile. Passing
+    ``None`` accepts any seed as long as every method used the same one,
+    which is how supplementary multi-seed sweep runs are validated.
+    """
     evaluations = manifest.get("evaluations", {})
     completed = set(manifest.get("completed_methods", []))
     extraction_ids: set[str] = set()
+    seeds: set[int] = set()
     for method in methods:
         if method not in completed:
             raise ValidationError(f"Method is not marked complete: {method}")
         profile = evaluations.get(method)
         if not isinstance(profile, dict):
             raise ValidationError(f"Evaluation profile is missing: {method}")
-        if profile.get("publishable_profile") is not True:
-            raise ValidationError(f"Evaluation is not publishable: {method}")
+        if profile.get("full_grid") is not True:
+            raise ValidationError(f"Evaluation did not use the full grid: {method}")
+        if profile.get("fold_scheme", "random") != "random":
+            raise ValidationError(
+                f"Evaluation did not use primary random folds: {method}"
+            )
+        if profile.get("train_positives") is not None:
+            raise ValidationError(
+                f"Evaluation subsampled training positives: {method}"
+            )
         if set(profile.get("genes", [])) != set(GENES):
             raise ValidationError(f"Evaluation gene profile mismatch: {method}")
-        if profile.get("inner_folds") != 5 or profile.get("seed") != 42:
+        if profile.get("inner_folds") != 5:
             raise ValidationError(f"Evaluation CV profile mismatch: {method}")
+        seed = profile.get("seed")
+        if not isinstance(seed, int):
+            raise ValidationError(f"Evaluation seed is missing: {method}")
+        if expected_seed is not None and seed != expected_seed:
+            raise ValidationError(
+                f"Evaluation seed {seed} differs from required "
+                f"{expected_seed}: {method}"
+            )
+        seeds.add(seed)
         extraction_id = str(profile.get("extraction_id", ""))
         if not extraction_id:
             raise ValidationError(f"Evaluation extraction_id is missing: {method}")
         extraction_ids.add(extraction_id)
 
-        if method in ("LongNet", "MeanPool"):
+        if method in CLASSICAL_METHODS:
             from classical_models import model_specs
 
             expected_models = {spec.name for spec in model_specs()}
-            if set(profile.get("reductions", [])) != set(REDUCTION_CONFIGS):
+            if set(profile.get("reductions", [])) != set(
+                expected_reductions(method)
+            ):
                 raise ValidationError(
                     f"Classical reduction profile mismatch: {method}"
                 )
@@ -644,6 +860,8 @@ def require_publishable_evaluations(
         raise ValidationError(
             "Methods do not share exactly one extraction_id"
         )
+    if len(seeds) != 1:
+        raise ValidationError("Methods do not share exactly one CV seed")
     return next(iter(extraction_ids))
 
 
@@ -654,6 +872,7 @@ def validate_run(
     required_genes: Iterable[str] = GENES,
     repo_root: str | Path = ".",
     allow_draft: bool = False,
+    expected_seed: int | None = 42,
 ) -> dict[str, Any]:
     root = Path(repo_root).resolve()
     run_dir, manifest = load_run_manifest(run_dir, root)
@@ -672,7 +891,9 @@ def validate_run(
         raise ValidationError(
             f"Unknown methods={unknown_methods}, genes={unknown_genes}"
         )
-    profile_extraction_id = require_publishable_evaluations(manifest, methods)
+    profile_extraction_id = require_publishable_evaluations(
+        manifest, methods, expected_seed=expected_seed
+    )
     extraction_provenance = validate_extraction(
         profile_extraction_id,
         cohort=cohort,
@@ -735,7 +956,7 @@ def validate_run(
                 expected_path=expected_path,
             )
             validated.append(logical_name)
-        if method in ("LongNet", "MeanPool"):
+        if method in CLASSICAL_METHODS:
             logical_name = f"failures:{method}"
             validate_registered_artifact(
                 run_dir,
@@ -748,7 +969,7 @@ def validate_run(
                 ),
             )
             validated.append(logical_name)
-        extension = "joblib" if method in ("LongNet", "MeanPool") else "pt"
+        extension = "joblib" if method in CLASSICAL_METHODS else "pt"
         for gene in genes:
             for fold in range(5):
                 stem = f"{gene}_{method}_fold{fold}"

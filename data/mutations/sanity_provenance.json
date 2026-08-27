@@ -1,0 +1,20 @@
+{
+  "created_at": "2026-08-26T05:06:22+00:00",
+  "genes": {
+    "EGFR": 1956,
+    "STK11": 6794
+  },
+  "molecular_profile_id": "luad_tcga_pan_can_atlas_2018_mutations",
+  "mutation_call_counts": {
+    "EGFR": 86,
+    "STK11": 83
+  },
+  "n_complete_patients": 566,
+  "n_sequenced_samples": 566,
+  "output_sha256": "848f9384b201474576c8755a60aab2a6643e6521b91aa6558d66185ce593373f",
+  "sample_audit_sha256": "411caae302c2b14dd8850bb29372365f1cfafba3c7ef022f31d1355114c65a90",
+  "sample_list_id": "luad_tcga_pan_can_atlas_2018_sequenced",
+  "schema_version": 1,
+  "source": "https://www.cbioportal.org/api",
+  "study_id": "luad_tcga_pan_can_atlas_2018"
+}

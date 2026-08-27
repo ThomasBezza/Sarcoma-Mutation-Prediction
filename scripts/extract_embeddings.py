@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-"""Create shared Prov-GigaPath tile bags and both slide vectors.
+"""Create shared Prov-GigaPath tile bags and every slide-level vector.
 
 Each patient is tiled once at a 0.5-MPP target grid. An Otsu thumbnail mask is
 used to identify tissue, and an exact deterministic spatial sample of at most
 2,048 coordinates is chosen before any full-resolution tile is loaded. The
-same saved 1,536-d tile embeddings and coordinates feed LongNet, mean pooling,
-and all MIL baselines.
+same saved 1,536-d tile embeddings and coordinates feed every method:
+
+- ``LongNet``: Prov-GigaPath slide encoder with true tile coordinates.
+- ``LongNetShuffled``: identical encoder and tiles, but each tile is assigned
+  another tile's coordinates through a deterministic per-patient permutation.
+  This is the spatial-context control.
+- ``MeanPool``: plain mean of the 1,536-d tile embeddings.
+- ``MeanPool768``: the same mean projected to 768 dimensions with one fixed,
+  seeded orthonormal projection, matching LongNet's output dimensionality.
+- ``Trivial``: tile counts plus mean stain statistics only (no foundation
+  model information), the trivial-feature control.
 """
 
 from __future__ import annotations
@@ -19,7 +28,6 @@ import json
 import logging
 import os
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -39,8 +47,11 @@ from tiles import (
     validate_bag_payload,
 )
 from validation import (
+    CLASSICAL_METHODS,
     GIGAPATH_COMMIT,
     GIGAPATH_PATCH,
+    METHOD_FEATURE_DIMENSIONS,
+    TRIVIAL_FEATURE_NAMES,
     atomic_write_csv,
     atomic_write_json,
     git_state,
@@ -54,11 +65,84 @@ from validation import (
 
 ImageFile.LOAD_TRUNCATED_IMAGES = False
 TILE_MODEL_REPO = "prov-gigapath/prov-gigapath"
+COORDINATE_PERMUTATION_VERSION = "coordinate-permutation-v1"
+MEANPOOL768_PROJECTION_VERSION = "meanpool768-orthonormal-projection-v1"
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
 )
 log = logging.getLogger(__name__)
+
+def stable_rng(*parts: str) -> np.random.Generator:
+    """Deterministic generator derived only from the given string parts."""
+    digest = hashlib.sha256("\x1f".join(parts).encode("utf-8")).digest()
+    return np.random.default_rng(int.from_bytes(digest[:8], "big"))
+
+
+_MEANPOOL768_PROJECTION: np.ndarray | None = None
+
+
+def meanpool768_projection() -> np.ndarray:
+    """One fixed orthonormal 1536-to-768 projection shared by every patient.
+
+    The matrix depends only on the version string, never on any data, so it
+    cannot leak labels or folds. Column orthonormality preserves geometry as
+    well as an exact 2:1 reduction allows.
+    """
+    global _MEANPOOL768_PROJECTION
+    if _MEANPOOL768_PROJECTION is None:
+        rng = stable_rng(MEANPOOL768_PROJECTION_VERSION)
+        gaussian = rng.standard_normal((1536, 768))
+        q, r = np.linalg.qr(gaussian)
+        q *= np.sign(np.diag(r))  # Fix QR sign ambiguity deterministically.
+        _MEANPOOL768_PROJECTION = np.ascontiguousarray(q, dtype=np.float32)
+    return _MEANPOOL768_PROJECTION
+
+
+def meanpool768_projection_sha256() -> str:
+    return hashlib.sha256(meanpool768_projection().tobytes()).hexdigest()
+
+
+def permuted_coordinates(patient_id: str, coords: torch.Tensor) -> torch.Tensor:
+    """Reassign each tile another tile's coordinates, seeded per patient."""
+    n_tiles = len(coords)
+    if n_tiles < 2:
+        return coords.clone()
+    rng = stable_rng(COORDINATE_PERMUTATION_VERSION, patient_id)
+    permutation = rng.permutation(n_tiles)
+    while np.array_equal(permutation, np.arange(n_tiles)):
+        permutation = rng.permutation(n_tiles)
+    return coords[torch.as_tensor(permutation, dtype=torch.long)]
+
+
+def trivial_vector(
+    candidate_tile_count: int,
+    tissue_fractions: np.ndarray,
+    tile_stats: np.ndarray,
+) -> np.ndarray:
+    """Tile counts plus mean stain statistics; the trivial-feature control."""
+    fractions = np.asarray(tissue_fractions, dtype=np.float64)
+    stats = np.asarray(tile_stats, dtype=np.float64)
+    if stats.ndim != 2 or stats.shape[1] != 6 or len(stats) != len(fractions):
+        raise RuntimeError("Per-tile statistics have an invalid shape")
+    tile_means = stats[:, :3]
+    tile_stds = stats[:, 3:]
+    vector = np.asarray(
+        [
+            float(candidate_tile_count),
+            float(len(stats)),
+            float(fractions.mean()),
+            float(fractions.std()),
+            *tile_means.mean(axis=0).tolist(),
+            *tile_means.std(axis=0).tolist(),
+            *tile_stds.mean(axis=0).tolist(),
+        ],
+        dtype=np.float32,
+    )
+    if vector.shape != (len(TRIVIAL_FEATURE_NAMES),) or not np.isfinite(vector).all():
+        raise RuntimeError("Trivial feature vector is invalid")
+    return vector
+
 
 def tensor_state_hash(module: torch.nn.Module) -> str:
     """Hash names, shapes, dtypes, and exact model tensor bytes."""
@@ -180,6 +264,9 @@ def load_models(
         "timm_version": getattr(timm, "__version__", "unknown"),
         "torch_version": torch.__version__,
         "device": str(device),
+        "coordinate_permutation_version": COORDINATE_PERMUTATION_VERSION,
+        "meanpool768_projection_version": MEANPOOL768_PROJECTION_VERSION,
+        "meanpool768_projection_sha256": meanpool768_projection_sha256(),
     }
     return tile_encoder, slide_encoder, transform, provenance
 
@@ -250,13 +337,19 @@ def extract_tile_embeddings(
     transform: Any,
     batch_size: int,
     device: torch.device,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Embed tiles and record raw per-tile RGB statistics (0-255 scale)."""
     outputs: list[torch.Tensor] = []
+    stats_rows: list[np.ndarray] = []
     for start in range(0, len(coordinates), batch_size):
-        images = [
-            transform(read_target_tile(slide, coord, geometry))
-            for coord in coordinates[start : start + batch_size]
-        ]
+        images = []
+        for coord in coordinates[start : start + batch_size]:
+            tile = read_target_tile(slide, coord, geometry)
+            pixels = np.asarray(tile, dtype=np.float32)
+            stats_rows.append(
+                np.concatenate([pixels.mean(axis=(0, 1)), pixels.std(axis=(0, 1))])
+            )
+            images.append(transform(tile))
         batch = torch.stack(images).to(device, non_blocking=True)
         with torch.inference_mode():
             embeddings = tile_encoder(batch)
@@ -282,14 +375,17 @@ def extract_tile_embeddings(
         raise RuntimeError(
             f"Expected tile embeddings [{len(coordinates)},1536], got {result.shape}"
         )
-    return result
+    stats = torch.as_tensor(np.stack(stats_rows), dtype=torch.float32)
+    if stats.shape != (len(coordinates), 6):
+        raise RuntimeError(f"Expected tile stats [{len(coordinates)},6], got {stats.shape}")
+    return result, stats
 
 
-def aggregate_vectors(
+def run_slide_encoder(
+    slide_encoder: torch.nn.Module,
     tile_embeds: torch.Tensor,
     coords: torch.Tensor,
-    slide_encoder: torch.nn.Module,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     try:
         from gigapath.pipeline import run_inference_with_slide_encoder
     except ImportError as exc:
@@ -301,13 +397,46 @@ def aggregate_vectors(
             tile_embeds=tile_embeds,
             coords=coords,
         )
-    longnet = output["last_layer_embed"].squeeze(0).detach().float().cpu().numpy()
+    vector = output["last_layer_embed"].squeeze(0).detach().float().cpu().numpy()
+    if vector.shape != (768,):
+        raise RuntimeError(f"Expected 768-d slide vector, got {vector.shape}")
+    return vector
+
+
+def aggregate_vectors(
+    patient_id: str,
+    payload: dict[str, Any],
+    slide_encoder: torch.nn.Module,
+) -> dict[str, np.ndarray]:
+    """Produce every slide-level vector from one shared tile bag."""
+    tile_embeds = payload["tile_embeds"]
+    coords = payload["coords"]
+    longnet = run_slide_encoder(slide_encoder, tile_embeds, coords)
+    shuffled = run_slide_encoder(
+        slide_encoder,
+        tile_embeds,
+        permuted_coordinates(patient_id, coords),
+    )
     mean_pool = tile_embeds.float().mean(dim=0).cpu().numpy()
-    if longnet.shape != (768,):
-        raise RuntimeError(f"Expected 768-d LongNet vector, got {longnet.shape}")
     if mean_pool.shape != (1536,):
         raise RuntimeError(f"Expected 1536-d mean-pool vector, got {mean_pool.shape}")
-    return longnet, mean_pool
+    mean_pool_768 = mean_pool.astype(np.float32) @ meanpool768_projection()
+    vectors = {
+        "LongNet": longnet,
+        "LongNetShuffled": shuffled,
+        "MeanPool": mean_pool,
+        "MeanPool768": mean_pool_768,
+        "Trivial": trivial_vector(
+            int(payload["metadata"]["candidate_tile_count"]),
+            np.asarray(payload["tissue_fractions"], dtype=np.float32),
+            np.asarray(payload["tile_stats"], dtype=np.float32),
+        ),
+    }
+    for method, vector in vectors.items():
+        expected = (METHOD_FEATURE_DIMENSIONS[method],)
+        if vector.shape != expected or not np.isfinite(vector).all():
+            raise RuntimeError(f"{method} vector is invalid for {patient_id}")
+    return vectors
 
 
 def resolve_device(value: str) -> torch.device:
@@ -369,7 +498,7 @@ def process_slide(
     device: torch.device,
     model_provenance: dict[str, Any],
     resume: bool,
-) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     if bag_path.exists():
         if not resume:
             raise RuntimeError(
@@ -383,10 +512,8 @@ def process_slide(
             max_tiles=max_tiles,
             model=model_provenance,
         )
-        longnet, mean_pool = aggregate_vectors(
-            payload["tile_embeds"], payload["coords"], slide_encoder
-        )
-        return longnet, mean_pool, payload["metadata"]
+        vectors = aggregate_vectors(row.patient_id, payload, slide_encoder)
+        return vectors, payload["metadata"]
 
     try:
         import openslide
@@ -419,7 +546,7 @@ def process_slide(
             [tissue_fractions[selected_lookup[tuple(coord)]] for coord in selected],
             dtype=np.float32,
         )
-        tile_embeds = extract_tile_embeddings(
+        tile_embeds, tile_stats = extract_tile_embeddings(
             slide,
             selected,
             geometry,
@@ -457,6 +584,8 @@ def process_slide(
     payload = {
         "tile_embeds": tile_embeds,
         "coords": coords,
+        "tissue_fractions": torch.as_tensor(selected_fractions, dtype=torch.float32),
+        "tile_stats": tile_stats,
         "metadata": metadata,
     }
     validate_bag_payload(
@@ -468,8 +597,8 @@ def process_slide(
         max_tiles=max_tiles,
     )
     atomic_torch_save(payload, bag_path)
-    longnet, mean_pool = aggregate_vectors(tile_embeds, coords, slide_encoder)
-    return longnet, mean_pool, metadata
+    vectors = aggregate_vectors(row.patient_id, payload, slide_encoder)
+    return vectors, metadata
 
 
 def vector_frame(
@@ -483,7 +612,7 @@ def vector_frame(
     if not vectors:
         return pd.DataFrame()
     matrix = np.stack(vectors)
-    expected_dim = 768 if method == "LongNet" else 1536
+    expected_dim = METHOD_FEATURE_DIMENSIONS[method]
     if matrix.shape != (len(patient_ids), expected_dim):
         raise RuntimeError(f"Invalid {method} matrix shape: {matrix.shape}")
     frame = pd.DataFrame(
@@ -636,15 +765,16 @@ def main() -> None:
         atomic_write_json(provenance_path, extraction_config)
 
     completed_ids: list[str] = []
-    longnet_vectors: list[np.ndarray] = []
-    mean_vectors: list[np.ndarray] = []
+    method_vectors: dict[str, list[np.ndarray]] = {
+        method: [] for method in CLASSICAL_METHODS
+    }
     manifest_rows: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     for index, row in enumerate(cohort.itertuples(index=False), start=1):
         log.info("[%d/%d] %s", index, len(cohort), row.patient_id)
         bag_path = bags_dir / f"{row.patient_id}.pt"
         try:
-            longnet, mean_pool, metadata = process_slide(
+            vectors, metadata = process_slide(
                 row,
                 slides_dir=slides_dir,
                 bag_path=bag_path,
@@ -664,8 +794,8 @@ def main() -> None:
                 resume=args.resume,
             )
             completed_ids.append(row.patient_id)
-            longnet_vectors.append(longnet)
-            mean_vectors.append(mean_pool)
+            for method in CLASSICAL_METHODS:
+                method_vectors[method].append(vectors[method])
             manifest_rows.append(
                 {
                     "patient_id": row.patient_id,
@@ -700,32 +830,27 @@ def main() -> None:
     if len(completed_ids) != len(cohort):
         raise RuntimeError("Extraction completed without full cohort coverage")
 
-    longnet_frame = vector_frame(
-        completed_ids,
-        longnet_vectors,
-        method="LongNet",
-        extraction_id=extraction_id,
-        cohort_id=cohort_id,
-    )
-    mean_frame = vector_frame(
-        completed_ids,
-        mean_vectors,
-        method="MeanPool",
-        extraction_id=extraction_id,
-        cohort_id=cohort_id,
-    )
-    atomic_write_csv(output_dir / "LongNet_embeddings.csv", longnet_frame)
-    atomic_write_csv(output_dir / "MeanPool_embeddings.csv", mean_frame)
+    artifacts = {
+        "manifest_sha256": sha256_file(output_dir / "extraction_manifest.csv")
+    }
+    for method in CLASSICAL_METHODS:
+        frame = vector_frame(
+            completed_ids,
+            method_vectors[method],
+            method=method,
+            extraction_id=extraction_id,
+            cohort_id=cohort_id,
+        )
+        table_path = output_dir / f"{method}_embeddings.csv"
+        atomic_write_csv(table_path, frame)
+        artifacts[f"{method.lower()}_sha256"] = sha256_file(table_path)
     extraction_config["completed_at"] = utc_now()
     extraction_config["n_patients"] = len(completed_ids)
-    extraction_config["artifacts"] = {
-        "manifest_sha256": sha256_file(output_dir / "extraction_manifest.csv"),
-        "longnet_sha256": sha256_file(output_dir / "LongNet_embeddings.csv"),
-        "meanpool_sha256": sha256_file(output_dir / "MeanPool_embeddings.csv"),
-    }
+    extraction_config["trivial_feature_names"] = list(TRIVIAL_FEATURE_NAMES)
+    extraction_config["artifacts"] = artifacts
     atomic_write_json(provenance_path, extraction_config)
     log.info(
-        "Canonical extraction complete for %d patients at %s",
+        "Extraction complete for %d patients at %s",
         len(completed_ids),
         output_dir,
     )

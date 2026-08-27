@@ -26,7 +26,9 @@ from sklearn.metrics import (
 )
 
 from validation import (
+    CLASSICAL_METHODS,
     GENES,
+    MATCHED_CONTROL_METHODS,
     METHODS,
     ValidationError,
     atomic_write_csv,
@@ -40,17 +42,36 @@ from validation import (
 )
 
 
-BASELINES = ("MeanPool", "AbMIL", "CLAM_SB", "TransMIL")
+REFERENCE = "LongNet"
+# Two predefined DeLong correction families. The decision about LongNet's
+# spatial context is made only against matched controls that share its
+# frozen features and training regime; MIL models trained from scratch and
+# the unmatched-dimension mean pool are contextual references, never the
+# deciding baseline.
+FAMILY_BASELINES = {
+    "matched_controls": tuple(MATCHED_CONTROL_METHODS),
+    "reference_baselines": ("MeanPool", "AbMIL", "CLAM_SB", "TransMIL", "Trivial"),
+}
+FAMILY_SIZES = {
+    family: len(GENES) * len(baselines)
+    for family, baselines in FAMILY_BASELINES.items()
+}
 METHOD_LABELS = {
     "LongNet": "LongNet",
-    "MeanPool": "Mean-pool",
+    "LongNetShuffled": "LongNet (shuffled coords)",
+    "MeanPool": "Mean-pool 1536-d",
+    "MeanPool768": "Mean-pool 768-d",
+    "Trivial": "Tile count + stain stats",
     "AbMIL": "AbMIL",
     "CLAM_SB": "CLAM-SB",
     "TransMIL": "TransMIL",
 }
 COLORS = {
     "LongNet": "#8C1515",
+    "LongNetShuffled": "#D98E8E",
     "MeanPool": "#6B7C8C",
+    "MeanPool768": "#9DB0C2",
+    "Trivial": "#B8B0A1",
     "AbMIL": "#B26A6A",
     "CLAM_SB": "#D3A37A",
     "TransMIL": "#7B6D8D",
@@ -206,7 +227,25 @@ METRICS: dict[str, Callable[[np.ndarray, np.ndarray], float]] = {
     "brier": lambda y, p: float(brier_score_loss(y, p)),
     "ece": lambda y, p: expected_calibration_error(y, p, n_bins=10),
     "sens_at_95spec": lambda y, p: sensitivity_at_specificity(y, p, 0.95),
+    "sens_at_90spec": lambda y, p: sensitivity_at_specificity(y, p, 0.90),
+    "sens_at_80spec": lambda y, p: sensitivity_at_specificity(y, p, 0.80),
 }
+
+
+def per_fold_aucs(frame: pd.DataFrame) -> list[float]:
+    """ROC-AUC computed separately inside each outer fold."""
+    values = []
+    for fold in sorted(frame["fold"].unique()):
+        subset = frame[frame["fold"] == fold]
+        labels = subset["true_label"].to_numpy(dtype=int)
+        if len(np.unique(labels)) != 2:
+            raise ValidationError(f"Fold {fold} lacks both classes")
+        values.append(
+            float(
+                roc_auc_score(labels, subset["pred_prob"].to_numpy(dtype=float))
+            )
+        )
+    return values
 
 
 def stratified_bootstrap_indices(
@@ -317,6 +356,7 @@ def compute_statistics(
             labels = frame["true_label"].to_numpy(dtype=int)
             probabilities = frame["pred_prob"].to_numpy(dtype=float)
             method_seed = seed + zlib.crc32(f"{gene}:{method}".encode())
+            fold_aucs = per_fold_aucs(frame)
             metric_rows.append(
                 {
                     "gene": gene,
@@ -330,62 +370,123 @@ def compute_statistics(
                         n_bootstrap=n_bootstrap,
                         seed=method_seed,
                     ),
+                    "fold_auc_mean": float(np.mean(fold_aucs)),
+                    "fold_auc_sd": float(np.std(fold_aucs, ddof=1)),
+                    "fold_aucs": json.dumps(
+                        [round(value, 6) for value in fold_aucs]
+                    ),
                 }
             )
 
     comparison_rows: list[dict[str, Any]] = []
-    for gene in GENES:
-        longnet = tables[(gene, "LongNet")]
-        labels = longnet["true_label"].to_numpy(dtype=int)
-        longnet_probability = longnet["pred_prob"].to_numpy(dtype=float)
-        for baseline in BASELINES:
-            other = tables[(gene, baseline)]
-            if not np.array_equal(
-                labels, other["true_label"].to_numpy(dtype=int)
-            ):
-                raise ValidationError(f"{gene}/{baseline} label mismatch")
-            baseline_probability = other["pred_prob"].to_numpy(dtype=float)
-            auc_longnet, auc_baseline, p_value = delong_pvalue(
-                labels, longnet_probability, baseline_probability
-            )
-            delta, delta_lower, delta_upper = paired_delta_interval(
-                labels,
-                longnet_probability,
-                baseline_probability,
-                n_bootstrap=n_bootstrap,
-                seed=seed + zlib.crc32(f"delta:{gene}:{baseline}".encode()),
-            )
-            comparison_rows.append(
-                {
-                    "gene": gene,
-                    "reference": "LongNet",
-                    "baseline": baseline,
-                    "n": len(labels),
-                    "auc_longnet": auc_longnet,
-                    "auc_baseline": auc_baseline,
-                    "delta_auc": delta,
-                    "delta_auc_ci_lower": delta_lower,
-                    "delta_auc_ci_upper": delta_upper,
-                    "p_delong": p_value,
-                }
-            )
+    for family, baselines in FAMILY_BASELINES.items():
+        for gene in GENES:
+            longnet = tables[(gene, REFERENCE)]
+            labels = longnet["true_label"].to_numpy(dtype=int)
+            longnet_probability = longnet["pred_prob"].to_numpy(dtype=float)
+            for baseline in baselines:
+                other = tables[(gene, baseline)]
+                if not np.array_equal(
+                    labels, other["true_label"].to_numpy(dtype=int)
+                ):
+                    raise ValidationError(f"{gene}/{baseline} label mismatch")
+                baseline_probability = other["pred_prob"].to_numpy(dtype=float)
+                auc_longnet, auc_baseline, p_value = delong_pvalue(
+                    labels, longnet_probability, baseline_probability
+                )
+                delta, delta_lower, delta_upper = paired_delta_interval(
+                    labels,
+                    longnet_probability,
+                    baseline_probability,
+                    n_bootstrap=n_bootstrap,
+                    seed=seed + zlib.crc32(f"delta:{gene}:{baseline}".encode()),
+                )
+                comparison_rows.append(
+                    {
+                        "family": family,
+                        "family_size": FAMILY_SIZES[family],
+                        "gene": gene,
+                        "reference": REFERENCE,
+                        "baseline": baseline,
+                        "n": len(labels),
+                        "auc_longnet": auc_longnet,
+                        "auc_baseline": auc_baseline,
+                        "delta_auc": delta,
+                        "delta_auc_ci_lower": delta_lower,
+                        "delta_auc_ci_upper": delta_upper,
+                        "p_delong": p_value,
+                    }
+                )
     comparisons = pd.DataFrame(comparison_rows)
-    if len(comparisons) != 12:
-        raise RuntimeError(
-            f"Predefined correction family must contain 12 tests, found "
-            f"{len(comparisons)}"
-        )
-    comparisons["p_bh"] = bh_adjust(comparisons["p_delong"].to_numpy())
-    comparisons["p_holm"] = holm_adjust(comparisons["p_delong"].to_numpy())
+    adjusted_frames = []
+    for family, baselines in FAMILY_BASELINES.items():
+        subset = comparisons[comparisons["family"] == family].copy()
+        if len(subset) != FAMILY_SIZES[family]:
+            raise RuntimeError(
+                f"Correction family {family} must contain "
+                f"{FAMILY_SIZES[family]} tests, found {len(subset)}"
+            )
+        subset["p_bh"] = bh_adjust(subset["p_delong"].to_numpy())
+        subset["p_holm"] = holm_adjust(subset["p_delong"].to_numpy())
+        adjusted_frames.append(subset)
+    comparisons = pd.concat(adjusted_frames, ignore_index=True)
     comparisons["reject_bh_0_05"] = comparisons["p_bh"] < 0.05
     comparisons["reject_holm_0_05"] = comparisons["p_holm"] < 0.05
     return pd.DataFrame(metric_rows), comparisons
 
 
+def load_selected_configurations(run_dir: Path) -> pd.DataFrame:
+    """One row per gene, method, and outer fold with the winning config.
+
+    Surfaces exactly which configuration each outer fold selected during
+    inner cross-validation, preempting cherry-picking concerns about the
+    size of the search grid.
+    """
+    rows: list[dict[str, Any]] = []
+    for method in METHODS:
+        selection = pd.read_csv(run_dir / "models" / f"{method}_selection.csv")
+        for record in selection.to_dict(orient="records"):
+            if method in CLASSICAL_METHODS:
+                configuration = (
+                    f"{record['model']} | {record['reduction']} | "
+                    f"{record['params']}"
+                )
+                inner_score = record["mean_inner_auc"]
+            else:
+                configuration = (
+                    f"lr={record['learning_rate']} "
+                    f"wd={record['weight_decay']} "
+                    f"dropout={record['dropout']} "
+                    f"bag_weight={record['bag_weight']} "
+                    f"epochs={record['selected_epochs']}"
+                )
+                inner_score = record.get("selected_inner_auc", float("nan"))
+            rows.append(
+                {
+                    "gene": record["gene"],
+                    "method": method,
+                    "outer_fold": int(record["outer_fold"]),
+                    "selected_configuration": configuration,
+                    "mean_inner_auc": inner_score,
+                    "n_train": record.get("n_train"),
+                    "n_train_positive": record.get("n_train_positive"),
+                }
+            )
+    frame = pd.DataFrame(rows).sort_values(
+        ["gene", "method", "outer_fold"]
+    )
+    expected = len(GENES) * len(METHODS) * 5
+    if len(frame) != expected:
+        raise RuntimeError(
+            f"Expected {expected} winning configurations, found {len(frame)}"
+        )
+    return frame.reset_index(drop=True)
+
+
 def make_auc_figure(metrics: pd.DataFrame, output: Path) -> None:
-    figure, axis = plt.subplots(figsize=(11, 5.8))
+    figure, axis = plt.subplots(figsize=(13.5, 6.0))
     x_positions = np.arange(len(GENES))
-    width = 0.16
+    width = 0.105
     for index, method in enumerate(METHODS):
         subset = metrics.set_index(["gene", "method"])
         rows = [subset.loc[(gene, method)] for gene in GENES]
@@ -402,7 +503,7 @@ def make_auc_figure(metrics: pd.DataFrame, output: Path) -> None:
             heights,
             width * 0.92,
             yerr=[lower, upper],
-            capsize=2.5,
+            capsize=2.0,
             color=COLORS[method],
             edgecolor="black",
             linewidth=0.5,
@@ -419,10 +520,15 @@ def make_auc_figure(metrics: pd.DataFrame, output: Path) -> None:
         ]
     )
     axis.set_ylabel("Pooled out-of-fold ROC-AUC")
-    axis.set_title("Canonical same-cohort mutation-prediction performance")
+    axis.set_title(
+        "Same-cohort mutation-prediction performance "
+        "(shared tile bags, 343 patients)"
+    )
     axis.set_ylim(0.3, 1.0)
     axis.grid(axis="y", linestyle=":", alpha=0.35)
-    axis.legend(ncol=5, loc="upper center", bbox_to_anchor=(0.5, 1.14), frameon=False)
+    axis.legend(
+        ncol=4, loc="upper center", bbox_to_anchor=(0.5, 1.17), frameon=False
+    )
     figure.tight_layout()
     figure.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(figure)
@@ -431,10 +537,13 @@ def make_auc_figure(metrics: pd.DataFrame, output: Path) -> None:
 def make_roc_figure(
     tables: dict[tuple[str, str], pd.DataFrame], output: Path
 ) -> None:
-    figure, axes = plt.subplots(1, 3, figsize=(13.5, 4.4))
+    figure, axes = plt.subplots(1, 3, figsize=(14.5, 4.6))
     line_styles = {
         "LongNet": "-",
+        "LongNetShuffled": (0, (5, 1)),
         "MeanPool": "--",
+        "MeanPool768": (0, (1, 1)),
+        "Trivial": (0, (6, 2, 1, 2)),
         "AbMIL": "-.",
         "CLAM_SB": ":",
         "TransMIL": (0, (3, 1, 1, 1)),
@@ -463,7 +572,7 @@ def make_roc_figure(
         axis.set_xlim(0, 1)
         axis.set_ylim(0, 1)
         axis.grid(alpha=0.2)
-        axis.legend(loc="lower right", fontsize=7.5)
+        axis.legend(loc="lower right", fontsize=6.4)
     axes[0].set_ylabel("True-positive rate")
     figure.suptitle("Pooled patient-level out-of-fold ROC curves")
     figure.tight_layout()
@@ -479,14 +588,22 @@ def make_delta_figure(
         .set_index("gene")["prevalence"]
         .to_dict()
     )
-    figure, axis = plt.subplots(figsize=(8.4, 5.2))
+    figure, axis = plt.subplots(figsize=(9.2, 5.6))
     markers = {
+        "MeanPool768": "P",
+        "LongNetShuffled": "X",
         "MeanPool": "o",
         "AbMIL": "s",
         "CLAM_SB": "^",
         "TransMIL": "D",
+        "Trivial": "v",
     }
-    for baseline in BASELINES:
+    all_baselines = [
+        baseline
+        for baselines in FAMILY_BASELINES.values()
+        for baseline in baselines
+    ]
+    for baseline in all_baselines:
         subset = comparisons[comparisons["baseline"] == baseline].copy()
         subset["prevalence"] = subset["gene"].map(prevalence)
         subset = subset.sort_values("prevalence")
@@ -515,7 +632,7 @@ def make_delta_figure(
         "Three-gene descriptive comparison (no fitted prevalence trend)"
     )
     axis.grid(alpha=0.25)
-    axis.legend(fontsize=8, ncol=2)
+    axis.legend(fontsize=7.2, ncol=2)
     figure.tight_layout()
     figure.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(figure)
@@ -526,6 +643,14 @@ def latex_fragment(
 ) -> str:
     metric_lookup = metrics.set_index(["gene", "method"])
     comparison_lookup = comparisons.set_index(["gene", "baseline"])
+    family_of = {
+        baseline: family
+        for family, baselines in FAMILY_BASELINES.items()
+        for baseline in baselines
+    }
+    family_marks = {"matched_controls": "m", "reference_baselines": "r"}
+    matched_size = FAMILY_SIZES["matched_controls"]
+    reference_size = FAMILY_SIZES["reference_baselines"]
     lines = [
         "% AUTO-GENERATED. DO NOT EDIT.",
         f"% Validated run: {run_id}",
@@ -540,29 +665,39 @@ def latex_fragment(
         + run_id
         + r"/figures/delta_vs_prevalence_descriptive.png}",
         r"\newcommand{\ValidatedResultsTable}{%",
-        r"\begin{tabular}{llccccc}",
+        r"\begin{tabular}{llcccccc}",
         r"\toprule",
-        r"Gene & Method & ROC-AUC (95\% CI) & $\Delta$AUC & $p_{\mathrm{BH}}$ & PR-AUC & Sens@95 / ECE\\",
+        (
+            r"Gene & Method & ROC-AUC (95\% CI) & Fold SD & $\Delta$AUC & "
+            r"$p_{\mathrm{BH}}$ & Sens@95/@80 & ECE (95\% CI)\\"
+        ),
         r"\midrule",
     ]
     for gene_index, gene in enumerate(GENES):
         for method in METHODS:
             metric = metric_lookup.loc[(gene, method)]
-            if method == "LongNet":
+            if method == REFERENCE:
                 delta = "--"
                 adjusted = "--"
             else:
                 comparison = comparison_lookup.loc[(gene, method)]
+                mark = family_marks[family_of[method]]
                 delta = f"{comparison['delta_auc']:+.3f}"
-                adjusted = f"{comparison['p_bh']:.3f}"
+                adjusted = (
+                    f"{comparison['p_bh']:.3f}"
+                    + r"$^{\mathrm{" + mark + r"}}$"
+                )
             method_label = METHOD_LABELS[method].replace("-", r"--")
             lines.append(
                 f"{gene} & {method_label} & "
                 f"{metric['roc_auc']:.3f} "
                 f"({metric['roc_auc_ci_lower']:.3f}--"
                 f"{metric['roc_auc_ci_upper']:.3f}) & "
-                f"{delta} & {adjusted} & {metric['pr_auc']:.3f} & "
-                f"{metric['sens_at_95spec']:.3f} / {metric['ece']:.3f}"
+                f"{metric['fold_auc_sd']:.3f} & "
+                f"{delta} & {adjusted} & "
+                f"{metric['sens_at_95spec']:.2f}/{metric['sens_at_80spec']:.2f} & "
+                f"{metric['ece']:.3f} "
+                f"({metric['ece_ci_lower']:.3f}--{metric['ece_ci_upper']:.3f})"
                 + r"\\"
             )
         if gene_index < len(GENES) - 1:
@@ -573,11 +708,25 @@ def latex_fragment(
             r"\end{tabular}%",
             r"}",
             (
+                r"\newcommand{\ValidatedFamilySizes}{Benjamini--Hochberg "
+                r"corrections are applied within two predefined families: "
+                f"{matched_size} matched-control tests "
+                r"($^{\mathrm{m}}$: LongNet vs.\ shuffled-coordinate LongNet "
+                r"and 768-d mean pooling) and "
+                f"{reference_size} reference-baseline tests "
+                r"($^{\mathrm{r}}$: LongNet vs.\ 1536-d mean pooling, AbMIL, "
+                r"CLAM--SB, TransMIL, and the tile-count/stain control).}"
+            ),
+            (
                 r"\newcommand{\ValidatedResultsSummary}{All numerical claims "
                 r"must be read from validated run \texttt{\ValidatedRunID}; "
                 r"point-estimate differences are not described as significant "
-                r"unless the predefined 12-test correction family rejects the "
-                r"null hypothesis.}"
+                r"unless the corresponding predefined correction family "
+                f"({matched_size} matched-control tests; {reference_size} "
+                r"reference-baseline tests) rejects the null hypothesis. "
+                r"ROC-AUC is the pooled out-of-fold estimate; Fold SD is the "
+                r"standard deviation of per-fold AUCs. The spatial-context "
+                r"decision is read only from the matched-control family.}"
             ),
             "",
         ]
@@ -606,8 +755,10 @@ def main() -> None:
 
     run_dir, manifest = load_run_manifest(args.run_dir)
     if set(manifest.get("completed_methods", [])) != set(METHODS):
+        missing = sorted(set(METHODS) - set(manifest.get("completed_methods", [])))
         raise SystemExit(
-            "All five methods must complete the publishable profile before statistics"
+            f"All {len(METHODS)} methods must complete the full-grid profile "
+            f"before statistics; missing {missing}"
         )
     require_current_code_state(
         manifest.get("code", {}),
@@ -622,16 +773,19 @@ def main() -> None:
     metrics, comparisons = compute_statistics(
         tables, n_bootstrap=args.n_bootstrap, seed=args.seed
     )
+    configurations = load_selected_configurations(run_dir)
 
     metrics_path = run_dir / "metrics" / "performance.csv"
     comparisons_path = run_dir / "metrics" / "paired_comparisons.csv"
+    configurations_path = run_dir / "metrics" / "selected_configurations.csv"
     family_path = run_dir / "metrics" / "analysis_family.json"
     atomic_write_csv(metrics_path, metrics)
     atomic_write_csv(comparisons_path, comparisons)
+    atomic_write_csv(configurations_path, configurations)
     atomic_write_json(
         family_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "run_id": run_dir.name,
             "cohort_id": cohort_id,
             "extraction_id": extraction_id,
@@ -641,12 +795,23 @@ def main() -> None:
                 "seed": args.seed,
             },
             "comparisons": {
-                "reference": "LongNet",
-                "baselines": list(BASELINES),
-                "genes": list(GENES),
-                "n_tests": 12,
+                "reference": REFERENCE,
+                "families": {
+                    family: {
+                        "baselines": list(baselines),
+                        "genes": list(GENES),
+                        "n_tests": FAMILY_SIZES[family],
+                    }
+                    for family, baselines in FAMILY_BASELINES.items()
+                },
                 "tests": "paired DeLong",
                 "corrections": ["Benjamini-Hochberg", "Holm"],
+                "correction_scope": "within each predefined family",
+                "decision_rule": (
+                    "the spatial-context claim is decided only by the "
+                    "matched_controls family; reference_baselines are "
+                    "contextual"
+                ),
             },
         },
     )
@@ -667,6 +832,7 @@ def main() -> None:
     for logical_name, path in [
         ("metrics:performance", metrics_path),
         ("metrics:comparisons", comparisons_path),
+        ("metrics:selected_configurations", configurations_path),
         ("metrics:family", family_path),
         ("latex:results", latex_path),
         ("figure:auc", figure_paths[0]),
@@ -680,7 +846,7 @@ def main() -> None:
             "status": "complete",
             "statistics": {
                 "n_bootstrap": args.n_bootstrap,
-                "correction_family_size": 12,
+                "correction_families": dict(FAMILY_SIZES),
                 "extraction_id": extraction_id,
                 "poster_fragment": str(
                     poster_fragment.relative_to(repo_root)
