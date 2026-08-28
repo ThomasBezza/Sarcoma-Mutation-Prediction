@@ -246,6 +246,9 @@ def tmb_rows(
 def site_scheme_rows(
     run_dir: Path,
     tables: dict[tuple[str, str], pd.DataFrame],
+    *,
+    n_bootstrap: int = 1000,
+    seed: int = 0,
 ) -> list[dict[str, Any]]:
     site_oof_dir = run_dir / "diagnostics" / "site" / "oof"
     if not site_oof_dir.is_dir():
@@ -259,29 +262,60 @@ def site_scheme_rows(
         site_auc = float(
             roc_auc_score(labels, frame["pred_prob"].to_numpy(dtype=float))
         )
+        row: dict[str, Any] = {
+            "gene": gene,
+            "method": method,
+            "site_grouped_auc": site_auc,
+            "random_fold_auc": None,
+            "delta_auc": None,
+            "delta_ci_low": None,
+            "delta_ci_high": None,
+            "n": len(frame),
+            "n_bootstrap_valid": None,
+        }
         primary = tables.get((gene, method))
-        primary_auc = (
-            float(
-                roc_auc_score(
-                    primary["true_label"].to_numpy(dtype=int),
-                    primary["pred_prob"].to_numpy(dtype=float),
-                )
+        if primary is not None:
+            merged = frame.merge(
+                primary,
+                on="patient_id",
+                suffixes=("_site", "_random"),
+                validate="one_to_one",
             )
-            if primary is not None
-            else None
-        )
-        rows.append(
-            {
-                "gene": gene,
-                "method": method,
-                "site_grouped_auc": site_auc,
-                "random_fold_auc": primary_auc,
-                "delta_auc": (
-                    site_auc - primary_auc if primary_auc is not None else None
-                ),
-                "n": len(frame),
-            }
-        )
+            if len(merged) != len(frame) or len(merged) != len(primary):
+                raise SystemExit(
+                    f"{gene}/{method}: site and random OOF cover different patients"
+                )
+            y_site = merged["true_label_site"].to_numpy(dtype=int)
+            y_random = merged["true_label_random"].to_numpy(dtype=int)
+            if (y_site != y_random).any():
+                raise SystemExit(
+                    f"{gene}/{method}: labels disagree between fold schemes"
+                )
+            p_site = merged["pred_prob_site"].to_numpy(dtype=float)
+            p_random = merged["pred_prob_random"].to_numpy(dtype=float)
+            random_auc = float(roc_auc_score(y_site, p_random))
+            # Paired patient-level bootstrap of the scheme difference: the
+            # same resampled patients feed both AUCs so the CI reflects the
+            # scheme change, not cohort resampling noise.
+            rng = np.random.default_rng(seed)
+            deltas: list[float] = []
+            for _ in range(n_bootstrap):
+                idx = rng.integers(0, len(y_site), len(y_site))
+                if len(np.unique(y_site[idx])) < 2:
+                    continue
+                deltas.append(
+                    float(
+                        roc_auc_score(y_site[idx], p_site[idx])
+                        - roc_auc_score(y_site[idx], p_random[idx])
+                    )
+                )
+            row["random_fold_auc"] = random_auc
+            row["delta_auc"] = site_auc - random_auc
+            if deltas:
+                row["delta_ci_low"] = float(np.percentile(deltas, 2.5))
+                row["delta_ci_high"] = float(np.percentile(deltas, 97.5))
+            row["n_bootstrap_valid"] = len(deltas)
+        rows.append(row)
     return rows
 
 
@@ -348,7 +382,7 @@ def main() -> None:
     correlations, tertiles = tmb_rows(tables, cohort, tmb)
     outputs["tmb_correlations"] = pd.DataFrame(correlations)
     outputs["tmb_tertile_auc"] = pd.DataFrame(tertiles)
-    scheme_rows = site_scheme_rows(run_dir, tables)
+    scheme_rows = site_scheme_rows(run_dir, tables, seed=args.seed)
     if scheme_rows:
         outputs["site_scheme_comparison"] = pd.DataFrame(scheme_rows)
 
