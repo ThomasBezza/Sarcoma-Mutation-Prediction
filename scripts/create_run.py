@@ -15,7 +15,7 @@ def main() -> None:
     parser.add_argument("run_id", help="Unique directory name under results")
     parser.add_argument(
         "--cohort",
-        default="data/cohorts/cohort_343.csv",
+        default="data/cohorts/cohort_335.csv",
         help="Validated cohort CSV",
     )
     parser.add_argument("--description", default="")

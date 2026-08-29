@@ -1,115 +1,169 @@
 {
-  "audit_sha256": "60b5af35e86ca2840e73b9fc16442381b28e9967a7b78b5b41f561bf53bf2c38",
-  "cohort_343": {
-    "cohort_id": "5df1eb9fb88b6ead",
-    "n": 343,
+  "audit_sha256": "ede0cf958c1dd237bc882eaaefba4ed366f413bc0fd31a546076d2493b55718d",
+  "cohort_335": {
+    "cohort_id": "de5335eea7bec177",
+    "n": 335,
     "positive_counts": {
-      "NTRK3": 39,
+      "NTRK3": 38,
       "PIK3CA": 27,
-      "TP53": 214
+      "TP53": 209
     },
-    "sha256": "1580211513562fbae52fa3194d54c9433319da2600eb1a5b34417c510bacb04c",
-    "triple_wt": 109
+    "sha256": "9db00c267bc2e611a754410176978bb14ed5e5bf8f240c652efc08836a20cb46",
+    "triple_wt": 106
   },
-  "cohort_471": {
-    "cohort_id": "1163ccebd36606e7",
-    "n": 471,
+  "cohort_462": {
+    "cohort_id": "0edfcce0b64294d1",
+    "n": 462,
     "positive_counts": {
-      "NTRK3": 39,
+      "NTRK3": 38,
       "PIK3CA": 27,
-      "TP53": 245
+      "TP53": 240
     },
-    "sha256": "ac8be1ac4603268abb4ff24462fb785bdca941d398a008999096831d36b71a7b"
+    "sha256": "a78d81157e995125ea334635c87bca558500624d52df62467e1475cd4ecddb0e"
   },
-  "cohort_471_preserves_cohort_343_folds": true,
-  "created_at": "2026-08-26T05:06:40+00:00",
+  "cohort_462_preserves_cohort_335_folds": true,
+  "created_at": "2026-08-29T05:57:43+00:00",
   "exclusion_balance_chi_square": {
-    "cohort_343_vs_rest_of_cohort_471": [
+    "cohort_335_vs_rest_of_cohort_462": [
       {
-        "chi2": 52.898869,
+        "chi2": 51.700791,
         "dof": 1,
         "gene": "TP53",
-        "n_excluded": 128,
-        "n_included": 343,
+        "n_excluded": 127,
+        "n_included": 335,
         "p_value": 0.0,
         "positives_excluded": 31,
-        "positives_included": 214
+        "positives_included": 209
       },
       {
-        "chi2": 9.281468,
+        "chi2": 9.45578,
         "dof": 1,
         "gene": "PIK3CA",
-        "n_excluded": 128,
-        "n_included": 343,
-        "p_value": 0.002315,
+        "n_excluded": 127,
+        "n_included": 335,
+        "p_value": 0.002105,
         "positives_excluded": 0,
         "positives_included": 27
       },
       {
-        "chi2": 14.406002,
+        "chi2": 14.230332,
         "dof": 1,
         "gene": "NTRK3",
-        "n_excluded": 128,
-        "n_included": 343,
-        "p_value": 0.000147,
+        "n_excluded": 127,
+        "n_included": 335,
+        "p_value": 0.000162,
         "positives_excluded": 0,
-        "positives_included": 39
+        "positives_included": 38
       }
     ],
-    "cohort_471_vs_labeled_without_slides": [
+    "cohort_462_vs_labeled_without_slides": [
       {
-        "chi2": 0.0,
+        "chi2": 0.004109,
         "dof": 1,
         "gene": "TP53",
-        "n_excluded": 95,
-        "n_included": 471,
-        "p_value": 1.0,
-        "positives_excluded": 50,
-        "positives_included": 245
+        "n_excluded": 104,
+        "n_included": 462,
+        "p_value": 0.948887,
+        "positives_excluded": 55,
+        "positives_included": 240
       },
       {
-        "chi2": 2.754029,
+        "chi2": 3.328122,
         "dof": 1,
         "gene": "PIK3CA",
-        "n_excluded": 95,
-        "n_included": 471,
-        "p_value": 0.09701,
+        "n_excluded": 104,
+        "n_included": 462,
+        "p_value": 0.068105,
         "positives_excluded": 1,
         "positives_included": 27
       },
       {
-        "chi2": 0.627014,
+        "chi2": 0.41267,
         "dof": 1,
         "gene": "NTRK3",
-        "n_excluded": 95,
-        "n_included": 471,
-        "p_value": 0.428453,
+        "n_excluded": 104,
+        "n_included": 462,
+        "p_value": 0.520617,
+        "positives_excluded": 6,
+        "positives_included": 38
+      }
+    ],
+    "no_mpp_excluded_vs_cohort_462": [
+      {
+        "chi2": 0.0,
+        "dof": 1,
+        "gene": "TP53",
+        "n_excluded": 9,
+        "n_included": 462,
+        "p_value": 1.0,
         "positives_excluded": 5,
-        "positives_included": 39
+        "positives_included": 240
+      },
+      {
+        "chi2": 0.000532,
+        "dof": 1,
+        "gene": "PIK3CA",
+        "n_excluded": 9,
+        "n_included": 462,
+        "p_value": 0.981607,
+        "positives_excluded": 0,
+        "positives_included": 27
+      },
+      {
+        "chi2": 0.0,
+        "dof": 1,
+        "gene": "NTRK3",
+        "n_excluded": 9,
+        "n_included": 462,
+        "p_value": 1.0,
+        "positives_excluded": 1,
+        "positives_included": 38
       }
     ]
   },
   "fold_seed": 42,
-  "fold_strategy": "cohort_343 uses stratified 5-fold splits; cohort_471 preserves those splits and balances added patients",
+  "fold_strategy": "cohort_335 uses stratified 5-fold splits; cohort_462 preserves those splits and balances added patients",
+  "no_mpp_exclusion": {
+    "n_in_anchor_list": 8,
+    "n_listed": 9,
+    "note": "Slides are downscaled derivatives (10000px long axis, no openslide.mpp-x, no aperio.AppMag, no objective power); their physical scale is unverifiable so they cannot be placed at the 0.5 um/px extraction contract",
+    "path": "data/slides/excluded_no_mpp.csv",
+    "patient_ids": [
+      "TCGA-05-4384",
+      "TCGA-05-4390",
+      "TCGA-05-4410",
+      "TCGA-05-4425",
+      "TCGA-05-5423",
+      "TCGA-05-5425",
+      "TCGA-05-5428",
+      "TCGA-05-5429",
+      "TCGA-05-5715"
+    ],
+    "sha256": "99da624916c5db4831f9c12424c2a8dcd695ce96cd5105b05e247988af6ed49e"
+  },
   "sanity_table": {
-    "n": 343,
-    "path": "data/cohorts/sanity_343.csv",
+    "n": 335,
+    "path": "data/cohorts/sanity_335.csv",
     "positive_counts": {
-      "EGFR": 43,
-      "STK11": 46
+      "EGFR": 41,
+      "STK11": 45
     },
-    "sha256": "619184bb6934a41978cfdd1fad750eb3f9826b43fcdb7054f0db04478a0698a0",
+    "sha256": "e320984f97c335aad8eff039f5117a0d9f3ff32cd8f0bbfc42ea6edb3815ea0a",
     "source_labels": {
       "path": "data/mutations/sanity_labels.csv",
       "sha256": "848f9384b201474576c8755a60aab2a6643e6521b91aa6558d66185ce593373f"
     }
   },
   "schema_version": 1,
-  "site_fold_strategy": "deterministic greedy site-grouped folds; no tissue source site spans two folds; cohort_471 preserves cohort_343 site placements",
+  "site_fold_strategy": "deterministic greedy site-grouped folds; no tissue source site spans two folds; cohort_462 preserves cohort_335 site placements",
   "sources": {
     "mutations": {
       "path": "data/mutations/labels.csv",
       "sha256": "33a02f6ddbd216de3fa542719f71f49065fac63dceec5e60b36d58ae028a789d"
+    },
+    "no_mpp_exclusions": {
+      "path": "data/slides/excluded_no_mpp.csv",
+      "sha256": "99da624916c5db4831f9c12424c2a8dcd695ce96cd5105b05e247988af6ed49e"
     },
     "patients_343": {
       "path": "data/cohorts/patients_343.csv",

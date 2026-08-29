@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Build the 343- and 471-patient TCGA-LUAD datasets.
+"""Build the 335- and 462-patient TCGA-LUAD datasets.
 
+The 335 cohort is the June-21 343-patient matched set minus eight slides
+that carry no resolution metadata (downscaled derivatives whose scale is
+unverifiable, listed in data/slides/excluded_no_mpp.csv); the 462 cohort
+is every labeled patient with a usable slide under the same exclusion.
 Besides the primary stratified random folds, every cohort carries
 site-grouped folds (no TCGA tissue source site spans two folds) for the
 site-confound analysis, and the provenance records chi-square tests of
@@ -61,6 +65,20 @@ def validate_label_table(frame: pd.DataFrame) -> pd.DataFrame:
         if frame[gene].isna().any() or not frame[gene].isin([0, 1]).all():
             raise ValueError(f"{gene} labels are not complete binary values")
     return frame.copy()
+
+
+def load_no_mpp_exclusions(path: str | Path) -> tuple[set[str], pd.DataFrame]:
+    """Load slides excluded because their physical scale is unverifiable."""
+    frame = pd.read_csv(path)
+    required = {"patient_id", "slide_uuid", "reason", "evidence"}
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError(f"No-MPP exclusion table missing columns: {missing}")
+    if frame["patient_id"].isna().any() or frame["patient_id"].duplicated().any():
+        raise ValueError("No-MPP exclusion table requires unique patient IDs")
+    if frame["reason"].isna().any() or (frame["reason"] == "").any():
+        raise ValueError("No-MPP exclusion table has empty reasons")
+    return set(frame["patient_id"].astype(str)), frame
 
 
 def validate_slide_table(frame: pd.DataFrame) -> pd.DataFrame:
@@ -313,25 +331,35 @@ def build_cohort(
 
 def make_audit_table(
     merged: pd.DataFrame,
-    cohort_343_ids: set[str],
-    cohort_471_ids: set[str],
+    cohort_335_ids: set[str],
+    cohort_462_ids: set[str],
+    no_mpp_ids: set[str],
 ) -> pd.DataFrame:
     audit = merged.copy()
-    audit["in_cohort_343"] = audit["patient_id"].isin(cohort_343_ids)
-    audit["in_cohort_471"] = audit["patient_id"].isin(cohort_471_ids)
+    audit["in_cohort_335"] = audit["patient_id"].isin(cohort_335_ids)
+    audit["in_cohort_462"] = audit["patient_id"].isin(cohort_462_ids)
 
-    def reason(row: pd.Series) -> str:
+    def small_cohort_reason(row: pd.Series) -> str:
         if pd.isna(row["slide_uuid"]):
             return "no_primary_ffpe_diagnostic_slide"
-        if not row["in_cohort_343"]:
-            return "not_in_cohort_343_patient_list"
+        if row["patient_id"] in no_mpp_ids:
+            return "slide_no_mpp_metadata"
+        if not row["in_cohort_335"]:
+            return "not_in_anchor_patient_list"
         return ""
 
-    audit["cohort_343_exclusion_reason"] = audit.apply(reason, axis=1)
-    audit["cohort_471_exclusion_reason"] = audit["slide_uuid"].map(
-        lambda value: "no_primary_ffpe_diagnostic_slide"
-        if pd.isna(value)
-        else ""
+    def large_cohort_reason(row: pd.Series) -> str:
+        if pd.isna(row["slide_uuid"]):
+            return "no_primary_ffpe_diagnostic_slide"
+        if row["patient_id"] in no_mpp_ids:
+            return "slide_no_mpp_metadata"
+        return ""
+
+    audit["cohort_335_exclusion_reason"] = audit.apply(
+        small_cohort_reason, axis=1
+    )
+    audit["cohort_462_exclusion_reason"] = audit.apply(
+        large_cohort_reason, axis=1
     )
     return audit.sort_values("patient_id").reset_index(drop=True)
 
@@ -440,14 +468,20 @@ def main() -> None:
     parser.add_argument(
         "--patients-343",
         default="data/cohorts/patients_343.csv",
+        help="June-21 anchor patient list; no-MPP exclusions are subtracted",
     )
     parser.add_argument(
-        "--cohort-343-output",
-        default="data/cohorts/cohort_343.csv",
+        "--no-mpp-exclusions",
+        default="data/slides/excluded_no_mpp.csv",
+        help="Slides without verifiable scale, excluded from both cohorts",
     )
     parser.add_argument(
-        "--cohort-471-output",
-        default="data/cohorts/cohort_471.csv",
+        "--cohort-335-output",
+        default="data/cohorts/cohort_335.csv",
+    )
+    parser.add_argument(
+        "--cohort-462-output",
+        default="data/cohorts/cohort_462.csv",
     )
     parser.add_argument(
         "--audit-output",
@@ -464,7 +498,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--sanity-output",
-        default="data/cohorts/sanity_343.csv",
+        default="data/cohorts/sanity_335.csv",
     )
     parser.add_argument("--fold-seed", type=int, default=42)
     args = parser.parse_args()
@@ -472,9 +506,11 @@ def main() -> None:
     mutations_path = Path(args.mutations)
     slides_path = Path(args.slides)
     patients_343_path = Path(args.patients_343)
+    no_mpp_path = Path(args.no_mpp_exclusions)
     labels = validate_label_table(pd.read_csv(mutations_path))
     slides = validate_slide_table(pd.read_csv(slides_path))
-    cohort_343_ids = set(load_patient_ids(patients_343_path))
+    anchor_ids = set(load_patient_ids(patients_343_path))
+    no_mpp_ids, no_mpp_table = load_no_mpp_exclusions(no_mpp_path)
 
     merged = labels.merge(
         slides,
@@ -482,57 +518,72 @@ def main() -> None:
         how="left",
         validate="one_to_one",
     )
-    cohort_471_ids = set(merged.loc[merged["slide_uuid"].notna(), "patient_id"])
-    cohort_343, site_maps_343 = build_cohort(
+    slide_holder_ids = set(
+        merged.loc[merged["slide_uuid"].notna(), "patient_id"]
+    )
+    unknown_exclusions = no_mpp_ids - slide_holder_ids
+    if unknown_exclusions:
+        raise ValueError(
+            "No-MPP exclusions name patients without labeled slides: "
+            f"{sorted(unknown_exclusions)}"
+        )
+    cohort_335_ids = anchor_ids - no_mpp_ids
+    cohort_462_ids = slide_holder_ids - no_mpp_ids
+    cohort_335, site_maps_335 = build_cohort(
         merged,
-        cohort_343_ids,
-        cohort_name="cohort_343",
+        cohort_335_ids,
+        cohort_name="cohort_335",
         fold_seed=args.fold_seed,
     )
-    cohort_471, _ = build_cohort(
+    cohort_462, _ = build_cohort(
         merged,
-        cohort_471_ids,
-        cohort_name="cohort_471",
+        cohort_462_ids,
+        cohort_name="cohort_462",
         fold_seed=args.fold_seed,
-        fixed_folds=cohort_343,
-        fixed_site_maps=site_maps_343,
+        fixed_folds=cohort_335,
+        fixed_site_maps=site_maps_335,
     )
-    cohort_343_id = validate_cohort(
-        cohort_343, expected_n=343, expected_triple_wt=109
+    cohort_335_id = validate_cohort(
+        cohort_335, expected_n=335, expected_triple_wt=106
     )
-    cohort_471_id = validate_cohort(cohort_471, expected_n=471)
+    cohort_462_id = validate_cohort(cohort_462, expected_n=462)
 
-    expected_343_counts = {"TP53": 214, "PIK3CA": 27, "NTRK3": 39}
-    observed_343_counts = {
-        gene: int(cohort_343[f"{gene}_label"].sum()) for gene in GENES
+    expected_335_counts = {"TP53": 209, "PIK3CA": 27, "NTRK3": 38}
+    observed_335_counts = {
+        gene: int(cohort_335[f"{gene}_label"].sum()) for gene in GENES
     }
-    if observed_343_counts != expected_343_counts:
+    if observed_335_counts != expected_335_counts:
         raise ValueError(
-            "Cohort 343 label counts changed: "
-            f"expected {expected_343_counts}, found {observed_343_counts}"
+            "Cohort 335 label counts changed: "
+            f"expected {expected_335_counts}, found {observed_335_counts}"
         )
-    expected_471_counts = {"TP53": 245, "PIK3CA": 27, "NTRK3": 39}
-    observed_471_counts = {
-        gene: int(cohort_471[f"{gene}_label"].sum()) for gene in GENES
+    expected_462_counts = {"TP53": 240, "PIK3CA": 27, "NTRK3": 38}
+    observed_462_counts = {
+        gene: int(cohort_462[f"{gene}_label"].sum()) for gene in GENES
     }
-    if observed_471_counts != expected_471_counts:
+    if observed_462_counts != expected_462_counts:
         raise ValueError(
-            "Cohort 471 label counts changed: "
-            f"expected {expected_471_counts}, found {observed_471_counts}"
+            "Cohort 462 label counts changed: "
+            f"expected {expected_462_counts}, found {observed_462_counts}"
         )
 
-    audit = make_audit_table(merged, cohort_343_ids, cohort_471_ids)
-    atomic_write_csv(args.cohort_343_output, cohort_343)
-    atomic_write_csv(args.cohort_471_output, cohort_471)
+    audit = make_audit_table(
+        merged, cohort_335_ids, cohort_462_ids, no_mpp_ids
+    )
+    atomic_write_csv(args.cohort_335_output, cohort_335)
+    atomic_write_csv(args.cohort_462_output, cohort_462)
     atomic_write_csv(args.audit_output, audit)
 
     labeled_ids = set(merged["patient_id"].astype(str))
     exclusion_balance = {
-        "cohort_343_vs_rest_of_cohort_471": exclusion_chi_square(
-            merged, cohort_343_ids, cohort_471_ids - cohort_343_ids
+        "cohort_335_vs_rest_of_cohort_462": exclusion_chi_square(
+            merged, cohort_335_ids, cohort_462_ids - cohort_335_ids
         ),
-        "cohort_471_vs_labeled_without_slides": exclusion_chi_square(
-            merged, cohort_471_ids, labeled_ids - cohort_471_ids
+        "cohort_462_vs_labeled_without_slides": exclusion_chi_square(
+            merged, cohort_462_ids, labeled_ids - cohort_462_ids
+        ),
+        "no_mpp_excluded_vs_cohort_462": exclusion_chi_square(
+            merged, cohort_462_ids, no_mpp_ids
         ),
     }
 
@@ -541,15 +592,15 @@ def main() -> None:
     if sanity_path.exists():
         sanity = build_sanity_table(
             sanity_path,
-            cohort_343,
-            cohort_343_id,
+            cohort_335,
+            cohort_335_id,
             fold_seed=args.fold_seed,
         )
         atomic_write_csv(args.sanity_output, sanity)
         load_sanity_table(
             args.sanity_output,
-            cohort=cohort_343,
-            cohort_id=cohort_343_id,
+            cohort=cohort_335,
+            cohort_id=cohort_335_id,
         )
         sanity_provenance = {
             "path": str(args.sanity_output),
@@ -570,33 +621,46 @@ def main() -> None:
         "created_at": utc_now(),
         "fold_seed": args.fold_seed,
         "fold_strategy": (
-            "cohort_343 uses stratified 5-fold splits; cohort_471 preserves "
+            "cohort_335 uses stratified 5-fold splits; cohort_462 preserves "
             "those splits and balances added patients"
         ),
         "site_fold_strategy": (
             "deterministic greedy site-grouped folds; no tissue source site "
-            "spans two folds; cohort_471 preserves cohort_343 site placements"
+            "spans two folds; cohort_462 preserves cohort_335 site placements"
         ),
+        "no_mpp_exclusion": {
+            "path": str(no_mpp_path),
+            "sha256": sha256_file(no_mpp_path),
+            "n_listed": len(no_mpp_ids),
+            "n_in_anchor_list": len(anchor_ids & no_mpp_ids),
+            "patient_ids": sorted(no_mpp_ids),
+            "note": (
+                "Slides are downscaled derivatives (10000px long axis, no "
+                "openslide.mpp-x, no aperio.AppMag, no objective power); "
+                "their physical scale is unverifiable so they cannot be "
+                "placed at the 0.5 um/px extraction contract"
+            ),
+        },
         "exclusion_balance_chi_square": exclusion_balance,
         "sanity_table": sanity_provenance,
-        "cohort_471_preserves_cohort_343_folds": True,
-        "cohort_343": {
-            "cohort_id": cohort_343_id,
-            "n": len(cohort_343),
-            "positive_counts": observed_343_counts,
+        "cohort_462_preserves_cohort_335_folds": True,
+        "cohort_335": {
+            "cohort_id": cohort_335_id,
+            "n": len(cohort_335),
+            "positive_counts": observed_335_counts,
             "triple_wt": int(
-                cohort_343[[f"{gene}_label" for gene in GENES]]
+                cohort_335[[f"{gene}_label" for gene in GENES]]
                 .sum(axis=1)
                 .eq(0)
                 .sum()
             ),
-            "sha256": sha256_file(args.cohort_343_output),
+            "sha256": sha256_file(args.cohort_335_output),
         },
-        "cohort_471": {
-            "cohort_id": cohort_471_id,
-            "n": len(cohort_471),
-            "positive_counts": observed_471_counts,
-            "sha256": sha256_file(args.cohort_471_output),
+        "cohort_462": {
+            "cohort_id": cohort_462_id,
+            "n": len(cohort_462),
+            "positive_counts": observed_462_counts,
+            "sha256": sha256_file(args.cohort_462_output),
         },
         "sources": {
             "mutations": {
@@ -610,6 +674,10 @@ def main() -> None:
             "patients_343": {
                 "path": str(patients_343_path),
                 "sha256": sha256_file(patients_343_path),
+            },
+            "no_mpp_exclusions": {
+                "path": str(no_mpp_path),
+                "sha256": sha256_file(no_mpp_path),
             },
         },
         "audit_sha256": sha256_file(args.audit_output),

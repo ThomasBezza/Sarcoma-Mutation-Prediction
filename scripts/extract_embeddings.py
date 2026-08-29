@@ -629,12 +629,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--cohort",
-        default="data/cohorts/cohort_343.csv",
+        default="data/cohorts/cohort_335.csv",
     )
     parser.add_argument("--slides", default="data/slides")
     parser.add_argument(
         "--output-dir",
-        default="data/processed/cohort_343",
+        default="data/processed/cohort_335",
     )
     parser.add_argument("--target-mpp", type=float, default=0.5)
     parser.add_argument("--tile-size", type=int, default=256)
