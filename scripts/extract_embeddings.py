@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Create shared Prov-GigaPath tile bags and every slide-level vector.
 
-Each patient is tiled once at a 0.5-MPP target grid. An Otsu thumbnail mask is
-used to identify tissue, and an exact deterministic spatial sample of at most
-2,048 coordinates is chosen before any full-resolution tile is loaded. The
-same saved 1,536-d tile embeddings and coordinates feed every method:
+Each patient is tiled once at a 0.5-MPP target grid. An Otsu thumbnail mask
+identifies tissue, and every tissue tile on a fixed 512-px (256-um) lattice
+enters the bag, so inter-tile spacing is identical on every slide and bag
+size scales with tissue area (no size-dependent subsampling). The same saved
+1,536-d tile embeddings and coordinates feed every method:
 
 - ``LongNet``: Prov-GigaPath slide encoder with true tile coordinates.
 - ``LongNetShuffled``: identical encoder and tiles, but each tile is assigned
@@ -42,7 +43,6 @@ from tiles import (
     candidate_tile_coordinates,
     read_target_tile,
     slide_geometry,
-    spatially_stratified_sample,
     tissue_mask_from_rgb,
     validate_bag_payload,
 )
@@ -50,7 +50,9 @@ from validation import (
     CLASSICAL_METHODS,
     GIGAPATH_COMMIT,
     GIGAPATH_PATCH,
+    MAX_BAG_TILES,
     METHOD_FEATURE_DIMENSIONS,
+    TILE_STRIDE,
     TRIVIAL_FEATURE_NAMES,
     atomic_write_csv,
     atomic_write_json,
@@ -453,7 +455,7 @@ def metadata_matches_resume(
     *,
     row: Any,
     extraction_id: str,
-    max_tiles: int,
+    stride: int,
     model: dict[str, Any],
 ) -> None:
     validate_bag_payload(
@@ -462,7 +464,8 @@ def metadata_matches_resume(
         slide_uuid=row.slide_uuid,
         slide_md5=row.md5,
         extraction_id=extraction_id,
-        max_tiles=max_tiles,
+        stride=stride,
+        max_bag_tiles=MAX_BAG_TILES,
     )
     metadata = payload["metadata"]
     expected = {
@@ -486,7 +489,7 @@ def process_slide(
     bag_path: Path,
     extraction_id: str,
     cohort_id: str,
-    max_tiles: int,
+    stride: int,
     target_mpp: float,
     tile_size: int,
     min_tissue_fraction: float,
@@ -509,7 +512,7 @@ def process_slide(
             payload,
             row=row,
             extraction_id=extraction_id,
-            max_tiles=max_tiles,
+            stride=stride,
             model=model_provenance,
         )
         vectors = aggregate_vectors(row.patient_id, payload, slide_encoder)
@@ -536,16 +539,19 @@ def process_slide(
             target_width=geometry.target_width,
             target_height=geometry.target_height,
             tile_size=tile_size,
+            stride=stride,
             min_tissue_fraction=min_tissue_fraction,
         )
         if len(candidates) == 0:
             raise RuntimeError("Otsu tissue mask produced no eligible tiles")
-        selected = spatially_stratified_sample(candidates, max_tiles)
-        selected_lookup = {tuple(coord): index for index, coord in enumerate(candidates)}
-        selected_fractions = np.asarray(
-            [tissue_fractions[selected_lookup[tuple(coord)]] for coord in selected],
-            dtype=np.float32,
-        )
+        if len(candidates) > MAX_BAG_TILES:
+            raise RuntimeError(
+                f"{len(candidates)} lattice tiles exceed the {MAX_BAG_TILES} "
+                "fail-loud ceiling; inspect the slide before raising it"
+            )
+        # The whole lattice is the bag: no size-dependent subsampling.
+        selected = candidates
+        selected_fractions = np.asarray(tissue_fractions, dtype=np.float32)
         tile_embeds, tile_stats = extract_tile_embeddings(
             slide,
             selected,
@@ -570,7 +576,8 @@ def process_slide(
         "extraction_id": extraction_id,
         "target_mpp": target_mpp,
         "tile_size": tile_size,
-        "max_tiles": max_tiles,
+        "stride": stride,
+        "stride_um": stride * target_mpp,
         "min_tissue_fraction": min_tissue_fraction,
         "candidate_tile_count": int(len(candidates)),
         "selected_tile_count": int(len(selected)),
@@ -594,7 +601,8 @@ def process_slide(
         slide_uuid=row.slide_uuid,
         slide_md5=row.md5,
         extraction_id=extraction_id,
-        max_tiles=max_tiles,
+        stride=stride,
+        max_bag_tiles=MAX_BAG_TILES,
     )
     atomic_torch_save(payload, bag_path)
     vectors = aggregate_vectors(row.patient_id, payload, slide_encoder)
@@ -638,7 +646,12 @@ def main() -> None:
     )
     parser.add_argument("--target-mpp", type=float, default=0.5)
     parser.add_argument("--tile-size", type=int, default=256)
-    parser.add_argument("--max-tiles", type=int, default=2048)
+    parser.add_argument(
+        "--stride",
+        type=int,
+        default=TILE_STRIDE,
+        help="Lattice spacing in target-MPP pixels; 512 px = 256 um",
+    )
     parser.add_argument("--min-tissue-fraction", type=float, default=0.10)
     parser.add_argument("--thumbnail-size", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=128)
@@ -670,10 +683,14 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.target_mpp != 0.5 or args.tile_size != 256 or args.max_tiles != 2048:
+    if (
+        args.target_mpp != 0.5
+        or args.tile_size != 256
+        or args.stride != TILE_STRIDE
+    ):
         raise SystemExit(
             "Extraction requires --target-mpp 0.5 --tile-size 256 "
-            "--max-tiles 2048"
+            f"--stride {TILE_STRIDE}"
         )
     output_dir = require_extraction_dir(args.output_dir)
     extraction_id = output_dir.name
@@ -732,7 +749,9 @@ def main() -> None:
         "cohort_sha256": sha256_file(args.cohort),
         "target_mpp": args.target_mpp,
         "tile_size": args.tile_size,
-        "max_tiles": args.max_tiles,
+        "stride": args.stride,
+        "stride_um": args.stride * args.target_mpp,
+        "max_bag_tiles": MAX_BAG_TILES,
         "min_tissue_fraction": args.min_tissue_fraction,
         "thumbnail_size": args.thumbnail_size,
         "slide_md5_verified": not args.skip_slide_md5,
@@ -749,7 +768,7 @@ def main() -> None:
             "cohort_sha256",
             "target_mpp",
             "tile_size",
-            "max_tiles",
+            "stride",
             "min_tissue_fraction",
             "thumbnail_size",
             "model",
@@ -780,7 +799,7 @@ def main() -> None:
                 bag_path=bag_path,
                 extraction_id=extraction_id,
                 cohort_id=cohort_id,
-                max_tiles=args.max_tiles,
+                stride=args.stride,
                 target_mpp=args.target_mpp,
                 tile_size=args.tile_size,
                 min_tissue_fraction=args.min_tissue_fraction,
