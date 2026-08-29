@@ -631,7 +631,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--sanity-labels",
-        default="data/cohorts/sanity_343.csv",
+        default="data/cohorts/sanity_335.csv",
         help="EGFR/STK11 table used when sanity genes are requested",
     )
     args = parser.parse_args()

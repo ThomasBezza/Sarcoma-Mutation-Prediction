@@ -50,7 +50,12 @@ def validate_source_chain(provenance: dict[str, Any]) -> None:
     sources = provenance.get("sources")
     if not isinstance(sources, dict):
         raise ValueError("Data provenance is missing sources")
-    for source_name in ("mutations", "slides", "patients_343"):
+    for source_name in (
+        "mutations",
+        "slides",
+        "patients_343",
+        "no_mpp_exclusions",
+    ):
         source = sources.get(source_name)
         if not isinstance(source, dict) or not {"path", "sha256"} <= set(source):
             raise ValueError(
@@ -91,8 +96,9 @@ def validate_exclusion_balance(provenance: dict[str, Any]) -> None:
     if not isinstance(balance, dict):
         raise ValueError("Provenance is missing exclusion chi-square tests")
     for key in (
-        "cohort_343_vs_rest_of_cohort_471",
-        "cohort_471_vs_labeled_without_slides",
+        "cohort_335_vs_rest_of_cohort_462",
+        "cohort_462_vs_labeled_without_slides",
+        "no_mpp_excluded_vs_cohort_462",
     ):
         rows = balance.get(key)
         if not isinstance(rows, list) or {row.get("gene") for row in rows} != set(
@@ -108,7 +114,7 @@ def validate_exclusion_balance(provenance: dict[str, Any]) -> None:
 
 
 def validate_sanity_chain(
-    provenance: dict[str, Any], cohort_343: pd.DataFrame, cohort_343_id: str
+    provenance: dict[str, Any], cohort_335: pd.DataFrame, cohort_335_id: str
 ) -> dict[str, Any] | None:
     record = provenance.get("sanity_table")
     if record is None:
@@ -129,7 +135,7 @@ def validate_sanity_chain(
     if set(api_provenance.get("genes", {})) != set(SANITY_GENES):
         raise ValueError("Sanity API provenance covers the wrong genes")
     sanity = load_sanity_table(
-        sanity_path, cohort=cohort_343, cohort_id=cohort_343_id
+        sanity_path, cohort=cohort_335, cohort_id=cohort_335_id
     )
     return {
         "n": len(sanity),
@@ -140,7 +146,7 @@ def validate_sanity_chain(
 
 
 def validate_tmb_chain(
-    tmb_path: Path, cohort_343: pd.DataFrame
+    tmb_path: Path, cohort_335: pd.DataFrame
 ) -> dict[str, Any] | None:
     if not tmb_path.exists():
         return None
@@ -155,7 +161,7 @@ def validate_tmb_chain(
     tmb = pd.read_csv(tmb_path)
     if tmb["patient_id"].duplicated().any():
         raise ValueError("TMB table duplicates patients")
-    cohort_ids = set(cohort_343["patient_id"].astype(str))
+    cohort_ids = set(cohort_335["patient_id"].astype(str))
     covered = tmb[tmb["patient_id"].isin(cohort_ids)]
     missing = cohort_ids - set(covered["patient_id"].astype(str))
     if missing:
@@ -169,10 +175,10 @@ def validate_tmb_chain(
 
 
 def validate_shared_rows(
-    cohort_343: pd.DataFrame, cohort_471: pd.DataFrame
+    cohort_335: pd.DataFrame, cohort_462: pd.DataFrame
 ) -> None:
-    if not set(cohort_343["patient_id"]) <= set(cohort_471["patient_id"]):
-        raise ValueError("cohort_343 is not a patient subset of cohort_471")
+    if not set(cohort_335["patient_id"]) <= set(cohort_462["patient_id"]):
+        raise ValueError("cohort_335 is not a patient subset of cohort_462")
     shared_columns = [
         "patient_id",
         "slide_uuid",
@@ -181,10 +187,10 @@ def validate_shared_rows(
         *[f"{gene}_label" for gene in GENES],
         *[f"{gene}_fold" for gene in GENES],
     ]
-    left = cohort_343[shared_columns].sort_values("patient_id").reset_index(drop=True)
+    left = cohort_335[shared_columns].sort_values("patient_id").reset_index(drop=True)
     right = (
-        cohort_471[
-            cohort_471["patient_id"].isin(cohort_343["patient_id"])
+        cohort_462[
+            cohort_462["patient_id"].isin(cohort_335["patient_id"])
         ][shared_columns]
         .sort_values("patient_id")
         .reset_index(drop=True)
@@ -195,44 +201,44 @@ def validate_shared_rows(
 def validate_all(
     *,
     provenance_path: Path,
-    cohort_343_path: Path,
-    cohort_471_path: Path,
+    cohort_335_path: Path,
+    cohort_462_path: Path,
     audit_path: Path,
     tmb_path: Path,
-    expected_343: int,
-    expected_471: int,
+    expected_335: int,
+    expected_462: int,
     expected_triple_wt: int,
 ) -> dict[str, Any]:
     provenance = load_json(provenance_path, "data provenance")
     validate_source_chain(provenance)
     validate_exclusion_balance(provenance)
     require_hash(
-        cohort_343_path,
-        provenance["cohort_343"]["sha256"],
-        "cohort 343",
+        cohort_335_path,
+        provenance["cohort_335"]["sha256"],
+        "cohort 335",
     )
     require_hash(
-        cohort_471_path,
-        provenance["cohort_471"]["sha256"],
-        "cohort 471",
+        cohort_462_path,
+        provenance["cohort_462"]["sha256"],
+        "cohort 462",
     )
     require_hash(audit_path, provenance["audit_sha256"], "cohort audit")
 
-    cohort_343, cohort_343_id = load_cohort(
-        cohort_343_path, expected_n=expected_343
+    cohort_335, cohort_335_id = load_cohort(
+        cohort_335_path, expected_n=expected_335
     )
-    cohort_471, cohort_471_id = load_cohort(
-        cohort_471_path, expected_n=expected_471
+    cohort_462, cohort_462_id = load_cohort(
+        cohort_462_path, expected_n=expected_462
     )
-    if cohort_343_id != provenance["cohort_343"]["cohort_id"]:
-        raise ValueError("cohort_343 cohort_id does not match provenance")
-    if cohort_471_id != provenance["cohort_471"]["cohort_id"]:
-        raise ValueError("cohort_471 cohort_id does not match provenance")
-    validate_shared_rows(cohort_343, cohort_471)
+    if cohort_335_id != provenance["cohort_335"]["cohort_id"]:
+        raise ValueError("cohort_335 cohort_id does not match provenance")
+    if cohort_462_id != provenance["cohort_462"]["cohort_id"]:
+        raise ValueError("cohort_462 cohort_id does not match provenance")
+    validate_shared_rows(cohort_335, cohort_462)
 
     triple_wt = int(
         (
-            cohort_343[[f"{gene}_label" for gene in GENES]].sum(axis=1)
+            cohort_335[[f"{gene}_label" for gene in GENES]].sum(axis=1)
             == 0
         ).sum()
     )
@@ -241,12 +247,12 @@ def validate_all(
             f"Expected {expected_triple_wt} triple-WT controls, got {triple_wt}"
         )
     expected_counts = {
-        "cohort_343": {"TP53": 214, "PIK3CA": 27, "NTRK3": 39},
-        "cohort_471": {"TP53": 245, "PIK3CA": 27, "NTRK3": 39},
+        "cohort_335": {"TP53": 209, "PIK3CA": 27, "NTRK3": 38},
+        "cohort_462": {"TP53": 240, "PIK3CA": 27, "NTRK3": 38},
     }
     for name, frame in (
-        ("cohort_343", cohort_343),
-        ("cohort_471", cohort_471),
+        ("cohort_335", cohort_335),
+        ("cohort_462", cohort_462),
     ):
         observed = {
             gene: int(frame[f"{gene}_label"].sum()) for gene in GENES
@@ -256,20 +262,20 @@ def validate_all(
                 f"{name} positive counts changed: "
                 f"expected {expected_counts[name]}, got {observed}"
             )
-    if provenance.get("cohort_471_preserves_cohort_343_folds") is not True:
-        raise ValueError("Provenance does not lock shared 343-to-471 folds")
+    if provenance.get("cohort_462_preserves_cohort_335_folds") is not True:
+        raise ValueError("Provenance does not lock shared 335-to-462 folds")
 
-    sanity_report = validate_sanity_chain(provenance, cohort_343, cohort_343_id)
-    tmb_report = validate_tmb_chain(tmb_path, cohort_343)
+    sanity_report = validate_sanity_chain(provenance, cohort_335, cohort_335_id)
+    tmb_report = validate_tmb_chain(tmb_path, cohort_335)
 
     return {
         "status": "valid",
-        "cohort_343": {
-            "cohort_id": cohort_343_id,
-            "n": len(cohort_343),
+        "cohort_335": {
+            "cohort_id": cohort_335_id,
+            "n": len(cohort_335),
             "triple_wt": triple_wt,
         },
-        "cohort_471": {"cohort_id": cohort_471_id, "n": len(cohort_471)},
+        "cohort_462": {"cohort_id": cohort_462_id, "n": len(cohort_462)},
         "sanity_genes": sanity_report,
         "tmb": tmb_report,
         "exclusion_chi_square": provenance["exclusion_balance_chi_square"],
@@ -283,26 +289,26 @@ def main() -> None:
         "--provenance",
         default="data/cohorts/provenance.json",
     )
-    parser.add_argument("--cohort-343", default="data/cohorts/cohort_343.csv")
-    parser.add_argument("--cohort-471", default="data/cohorts/cohort_471.csv")
+    parser.add_argument("--cohort-335", default="data/cohorts/cohort_335.csv")
+    parser.add_argument("--cohort-462", default="data/cohorts/cohort_462.csv")
     parser.add_argument(
         "--audit", default="data/cohorts/audit.csv"
     )
     parser.add_argument("--tmb", default="data/mutations/tmb.csv")
-    parser.add_argument("--expected-343", type=int, default=343)
-    parser.add_argument("--expected-471", type=int, default=471)
-    parser.add_argument("--expected-triple-wt", type=int, default=109)
+    parser.add_argument("--expected-335", type=int, default=335)
+    parser.add_argument("--expected-462", type=int, default=462)
+    parser.add_argument("--expected-triple-wt", type=int, default=106)
     args = parser.parse_args()
 
     try:
         result = validate_all(
             provenance_path=resolve_repo_path(args.provenance),
-            cohort_343_path=resolve_repo_path(args.cohort_343),
-            cohort_471_path=resolve_repo_path(args.cohort_471),
+            cohort_335_path=resolve_repo_path(args.cohort_335),
+            cohort_462_path=resolve_repo_path(args.cohort_462),
             audit_path=resolve_repo_path(args.audit),
             tmb_path=resolve_repo_path(args.tmb),
-            expected_343=args.expected_343,
-            expected_471=args.expected_471,
+            expected_335=args.expected_335,
+            expected_462=args.expected_462,
             expected_triple_wt=args.expected_triple_wt,
         )
     except (FileNotFoundError, KeyError, TypeError, ValueError, AssertionError) as exc:
