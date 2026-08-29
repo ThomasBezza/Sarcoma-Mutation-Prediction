@@ -69,6 +69,13 @@ REDUCTION_CONFIGS = tuple(
 # The 13-d trivial control cannot support the high-dimensional grid.
 TRIVIAL_REDUCTIONS = ("identity", "pca_4", "pca_8")
 FOLD_SCHEMES = ("random", "site")
+# Tiling contract: 256-px tiles read at exactly 0.5 um/px (128 um of tissue)
+# on a fixed 512-px lattice (one tile every 256 um on every slide). Every
+# lattice tissue tile enters the bag, so bag size scales with tissue area
+# and the inter-tile spacing never varies with slide size. The ceiling is a
+# fail-loud sanity bound (observed TCGA-LUAD maximum is ~8.7k tiles).
+TILE_STRIDE = 512
+MAX_BAG_TILES = 20000
 
 
 def expected_reductions(method: str) -> tuple[str, ...]:
@@ -232,6 +239,14 @@ def require_extraction_provenance(
     if gigapath.get("git_diff_sha256") != patch_sha256:
         raise ValidationError(
             "Installed Prov-GigaPath source does not match the required patch"
+        )
+    if provenance.get("target_mpp") != 0.5 or provenance.get("tile_size") != 256:
+        raise ValidationError(
+            "Extraction violates the 0.5 um/px, 256-px tile contract"
+        )
+    if provenance.get("stride") != TILE_STRIDE:
+        raise ValidationError(
+            f"Extraction did not use the fixed {TILE_STRIDE}-px tile lattice"
         )
 
 

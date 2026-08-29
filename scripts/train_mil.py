@@ -34,7 +34,9 @@ from torch.utils.data import DataLoader, Dataset
 from tiles import validate_bag_payload
 from validation import (
     GENES,
+    MAX_BAG_TILES,
     MIL_METHODS,
+    TILE_STRIDE,
     ValidationError,
     atomic_write_csv,
     fold_column_name,
@@ -540,7 +542,8 @@ def load_extraction_data(
                 slide_uuid=cohort_row["slide_uuid"],
                 slide_md5=cohort_row["md5"],
                 extraction_id=provenance["extraction_id"],
-                max_tiles=2048,
+                stride=TILE_STRIDE,
+                max_bag_tiles=MAX_BAG_TILES,
             )
             if method == "CLAM_SB" and len(payload["tile_embeds"]) < 8:
                 raise ValueError("CLAM requires at least eight instances")

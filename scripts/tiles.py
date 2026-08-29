@@ -88,12 +88,23 @@ def candidate_tile_coordinates(
     target_width: int,
     target_height: int,
     tile_size: int = 256,
+    stride: int | None = None,
     min_tissue_fraction: float = 0.10,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Enumerate target-MPP tile origins whose thumbnail footprint is tissue."""
+    """Enumerate lattice tile origins whose thumbnail footprint is tissue.
+
+    Origins lie on a fixed ``stride``-spaced lattice in target-MPP pixel
+    space (default: contiguous, ``stride == tile_size``), so the physical
+    spacing between tiles is identical on every slide regardless of its
+    tissue area. Tiles keep the ``tile_size`` footprint.
+    """
     mask = np.asarray(tissue_mask, dtype=np.uint8)
     if mask.ndim != 2 or mask.size == 0:
         raise ValueError("Tissue mask must be a non-empty 2-D array")
+    if stride is None:
+        stride = tile_size
+    if stride < 1:
+        raise ValueError("stride must be a positive pixel count")
     if target_width < tile_size or target_height < tile_size:
         return np.empty((0, 2), dtype=np.int64), np.empty(0, dtype=np.float32)
     if not 0 <= min_tissue_fraction <= 1:
@@ -108,13 +119,13 @@ def candidate_tile_coordinates(
     mask_height, mask_width = mask.shape
     coordinates: list[tuple[int, int]] = []
     fractions: list[float] = []
-    for y in range(0, target_height - tile_size + 1, tile_size):
+    for y in range(0, target_height - tile_size + 1, stride):
         y0 = min(mask_height - 1, int(math.floor(y * mask_height / target_height)))
         y1 = min(
             mask_height,
             max(y0 + 1, int(math.ceil((y + tile_size) * mask_height / target_height))),
         )
-        for x in range(0, target_width - tile_size + 1, tile_size):
+        for x in range(0, target_width - tile_size + 1, stride):
             x0 = min(mask_width - 1, int(math.floor(x * mask_width / target_width)))
             x1 = min(
                 mask_width,
@@ -128,94 +139,6 @@ def candidate_tile_coordinates(
         np.asarray(coordinates, dtype=np.int64).reshape(-1, 2),
         np.asarray(fractions, dtype=np.float32),
     )
-
-
-def _evenly_spaced_indices(length: int, count: int) -> np.ndarray:
-    if count <= 0:
-        return np.empty(0, dtype=np.int64)
-    if count >= length:
-        return np.arange(length, dtype=np.int64)
-    # Midpoints of equal-width intervals avoid duplicate floor/round indices.
-    return np.floor((np.arange(count) + 0.5) * length / count).astype(np.int64)
-
-
-def spatially_stratified_sample(
-    coordinates: Sequence[Sequence[int]] | np.ndarray,
-    cap: int,
-) -> np.ndarray:
-    """Select an exact deterministic, spatially distributed subset.
-
-    One coordinate nearest each occupied 2-D stratum is selected first. Any
-    remaining slots are filled uniformly along a serpentine spatial ordering.
-    The function never uses random state and returns coordinates in stable
-    ``(y, x)`` order for reproducible encoder input.
-    """
-    coords = np.asarray(coordinates, dtype=np.int64).reshape(-1, 2)
-    if cap <= 0:
-        raise ValueError("cap must be positive")
-    if len(coords) <= cap:
-        order = np.lexsort((coords[:, 0], coords[:, 1])) if len(coords) else []
-        return coords[order].copy()
-    if len(np.unique(coords, axis=0)) != len(coords):
-        raise ValueError("Candidate coordinates contain duplicates")
-
-    x = coords[:, 0].astype(np.float64)
-    y = coords[:, 1].astype(np.float64)
-    span_x = max(float(np.ptp(x)), 1.0)
-    span_y = max(float(np.ptp(y)), 1.0)
-    n_x = max(1, int(round(math.sqrt(cap * span_x / span_y))))
-    n_y = max(1, int(math.ceil(cap / n_x)))
-    while n_x * n_y < cap:
-        n_y += 1
-
-    x_norm = (x - x.min()) / span_x
-    y_norm = (y - y.min()) / span_y
-    bin_x = np.minimum((x_norm * n_x).astype(int), n_x - 1)
-    bin_y = np.minimum((y_norm * n_y).astype(int), n_y - 1)
-    bin_id = bin_y * n_x + bin_x
-
-    selected: list[int] = []
-    for current_bin in range(n_x * n_y):
-        members = np.flatnonzero(bin_id == current_bin)
-        if len(members) == 0:
-            continue
-        center_x = ((current_bin % n_x) + 0.5) / n_x
-        center_y = ((current_bin // n_x) + 0.5) / n_y
-        distance = np.square(x_norm[members] - center_x) + np.square(
-            y_norm[members] - center_y
-        )
-        # Stable coordinate-based tie break.
-        ranking = np.lexsort(
-            (coords[members, 0], coords[members, 1], distance)
-        )
-        selected.append(int(members[ranking[0]]))
-        if len(selected) == cap:
-            break
-
-    if len(selected) < cap:
-        selected_set = set(selected)
-        # Serpentine order avoids the large row transition in raster ordering.
-        max_x = int(coords[:, 0].max())
-        serpentine_x = np.where(
-            (coords[:, 1] // 256) % 2 == 0,
-            coords[:, 0],
-            max_x - coords[:, 0],
-        )
-        ordering = np.lexsort((serpentine_x, coords[:, 1]))
-        remaining = np.asarray(
-            [idx for idx in ordering if int(idx) not in selected_set],
-            dtype=np.int64,
-        )
-        needed = cap - len(selected)
-        selected.extend(
-            remaining[_evenly_spaced_indices(len(remaining), needed)].tolist()
-        )
-
-    chosen = coords[np.asarray(selected[:cap], dtype=np.int64)]
-    if len(chosen) != cap or len(np.unique(chosen, axis=0)) != cap:
-        raise RuntimeError("Spatial sampler failed to return an exact unique cap")
-    stable_order = np.lexsort((chosen[:, 0], chosen[:, 1]))
-    return chosen[stable_order]
 
 
 def slide_geometry(
@@ -299,7 +222,8 @@ def validate_bag_payload(
     slide_uuid: str,
     slide_md5: str,
     extraction_id: str,
-    max_tiles: int,
+    stride: int,
+    max_bag_tiles: int,
 ) -> None:
     required = {"tile_embeds", "coords", "tissue_fractions", "tile_stats", "metadata"}
     missing = required - set(payload)
@@ -312,8 +236,23 @@ def validate_bag_payload(
         raise ValueError("Tile embeddings must have shape [n, 1536]")
     if getattr(coords, "ndim", None) != 2 or coords.shape[1] != 2:
         raise ValueError("Coordinates must have shape [n, 2]")
-    if len(embeds) != len(coords) or not 1 <= len(embeds) <= max_tiles:
+    if len(embeds) != len(coords) or not 1 <= len(embeds) <= max_bag_tiles:
         raise ValueError("Tile embedding and coordinate counts are invalid")
+    coords_np = _as_numpy(coords).astype(np.int64)
+    if (coords_np < 0).any() or (coords_np % stride != 0).any():
+        raise ValueError(
+            f"Coordinates must lie on the non-negative {stride}-px lattice"
+        )
+    if len(np.unique(coords_np, axis=0)) != len(coords_np):
+        raise ValueError("Coordinates contain duplicate lattice positions")
+    stable_order = np.lexsort((coords_np[:, 0], coords_np[:, 1]))
+    if not np.array_equal(stable_order, np.arange(len(coords_np))):
+        raise ValueError("Coordinates are not in stable (y, x) lattice order")
+    if metadata.get("candidate_tile_count") != len(embeds):
+        raise ValueError(
+            "Bag must contain every lattice tissue tile "
+            "(candidate_tile_count != bag size)"
+        )
     fractions = _as_numpy(payload["tissue_fractions"])
     if fractions.shape != (len(embeds),):
         raise ValueError("Per-tile tissue fractions must have shape [n]")
@@ -332,7 +271,7 @@ def validate_bag_payload(
         "slide_uuid": slide_uuid,
         "slide_md5": slide_md5,
         "extraction_id": extraction_id,
-        "max_tiles": max_tiles,
+        "stride": stride,
         "target_mpp": 0.5,
         "tile_size": 256,
     }
