@@ -190,3 +190,48 @@ logic-tested only, and their first exercise on the cohort follows this commit.
   with the same rule.
 - Amendments after this point are appended with date and reason, never edited in
   place.
+
+---
+
+## Amendment 1 — 2026-08-30 — OOF wiring fix (plumbing; no design change)
+
+**Reason.** The K>0 seed tables could not be trained or read as originally
+implemented. Two hard blocks: (1) all five seeds resolved to the same OOF path
+`{gene}_LongNetShuffled_oof.csv`, because `train_classical` forces
+`method="LongNetShuffled"` (`scripts/train_classical.py:319-320`) and the
+diagnostic descriptor did not namespace by seed, so seeds >0 aborted on the
+"Refusing to overwrite immutable OOF" guard (`:786`); (2) `shuffle_delong`
+looked for `{gene}_LongNetShuffled_seed<N>_oof.csv`, a filename the training
+path cannot emit under the `:319` constraint (OOF names are built from
+`--method` at `:784`).
+
+**Fix** (`origin/prereg-a1-a4` @ `2a55c5fe`):
+
+- `train_classical --shuffle-seed N` (`:637`): seed 0 remains the canonical
+  full-grid run writing the primary `oof/`; seeds >0 are diagnostic profiles
+  appending `shuffleseed<N>` to the descriptor (`:749`), writing to
+  `diagnostics/shuffleseed<N>/oof/`.
+- `shuffle_delong.seed_oof_dir()` (`scripts/shuffle_delong.py:44`) resolves the
+  same paths; `LongNet` and `MeanPool768` are read from the primary run, both
+  being seed-independent.
+- `load_embedding_matrix` validates the table's `shuffle_seed` against
+  `--shuffle-seed` (`scripts/train_classical.py:334`), so pointing
+  `--embeddings` at the wrong seed's CSV fails loud instead of training the
+  wrong permutation and reporting it as the right one. Every seed table carries
+  `method == "LongNetShuffled"`, so the seed column is the only thing
+  distinguishing them.
+
+**Scope of change.** OOF path namespacing, seed validation, and four-seed
+training wiring only. Unchanged: the claim, the decision statistic (`p_bh`
+within the 6-test `matched_controls` family), K = 5, the per-seed DeLong form,
+the least-favourable-p decision rule, and the two-stage density plan.
+
+Verified against the diff rather than asserted: `verdict()` and `summarize()`
+are byte-identical between `7067cc54` and `2a55c5fe`; `FAMILY_SIZE`, `ALPHA`,
+`REFERENCE`, `SHUFFLED` and the `--shuffle-seeds` default `0,1,2,3,4` are
+untouched; `train_classical` changed no analysis-logic line.
+
+No ablation number existed at the time of this amendment.
+
+**Code state.** Base analysis code `5ee8ff9e`; OOF wiring corrected at
+`2a55c5fe`. Both predate any computed LongNet-vs-LongNetShuffled delta.
