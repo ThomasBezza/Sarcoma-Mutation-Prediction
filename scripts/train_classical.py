@@ -299,6 +299,7 @@ def load_embedding_matrix(
     method: str,
     cohort: pd.DataFrame,
     cohort_id: str,
+    shuffle_seed: int = 0,
 ) -> tuple[np.ndarray, list[str], str]:
     path = Path(path).resolve()
     repo_root = Path(__file__).resolve().parents[1]
@@ -317,6 +318,21 @@ def load_embedding_matrix(
         raise ValidationError("Embedding patient IDs are null or duplicated")
     if set(frame["method"].astype(str)) != {method}:
         raise ValidationError("Embedding method metadata mismatch")
+    # Shuffle-seed tables all carry method == "LongNetShuffled" (the registered
+    # method), so the seed is the only thing distinguishing them. Check it, or a
+    # mis-pointed --embeddings would train the wrong permutation silently.
+    observed_seed = (
+        set(frame["shuffle_seed"].astype(int)) if "shuffle_seed" in frame else set()
+    )
+    if shuffle_seed == 0:
+        if observed_seed not in ({0}, set()):
+            raise ValidationError(
+                f"Expected the canonical shuffle seed 0, table carries {observed_seed}"
+            )
+    elif observed_seed != {shuffle_seed}:
+        raise ValidationError(
+            f"--shuffle-seed {shuffle_seed} does not match table seed {observed_seed}"
+        )
     if set(frame["cohort_id"].astype(str)) != {cohort_id}:
         raise ValidationError("Embedding cohort_id mismatch")
     extraction_ids = set(frame["extraction_id"].astype(str))
@@ -618,6 +634,18 @@ def main() -> None:
         help="site uses site-grouped outer folds (site-confound diagnostic)",
     )
     parser.add_argument(
+        "--shuffle-seed",
+        type=int,
+        default=0,
+        help=(
+            "Coordinate-permutation seed of the LongNetShuffled table being "
+            "trained. Seed 0 is the canonical run and writes the primary OOF; "
+            "seeds >0 are diagnostic and write under "
+            "diagnostics/shuffleseed<N>/, so the K pre-registered permutations "
+            "do not collide on one immutable OOF path."
+        ),
+    )
+    parser.add_argument(
         "--train-positives",
         type=int,
         default=None,
@@ -652,6 +680,7 @@ def main() -> None:
         method=args.method,
         cohort=cohort,
         cohort_id=cohort_id,
+        shuffle_seed=args.shuffle_seed,
     )
     extraction_provenance = json.loads(
         (
@@ -707,6 +736,7 @@ def main() -> None:
         and args.inner_folds == 5
         and args.fold_scheme == "random"
         and args.train_positives is None
+        and args.shuffle_seed == 0
     )
     descriptor_parts: list[str] = []
     if set(genes) != set(GENES):
@@ -715,6 +745,8 @@ def main() -> None:
         descriptor_parts.append(args.fold_scheme)
     if args.train_positives is not None:
         descriptor_parts.append(f"tp{args.train_positives}-s{args.subsample_seed}")
+    if args.shuffle_seed:
+        descriptor_parts.append(f"shuffleseed{args.shuffle_seed}")
     if (
         set(reductions) != set(expected_reductions(args.method))
         or model_names

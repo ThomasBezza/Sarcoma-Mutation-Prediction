@@ -41,13 +41,23 @@ FAMILY_SIZE = len(GENES) * len(MATCHED_CONTROL_METHODS)  # 6, as pre-registered
 ALPHA = 0.05
 
 
-def seed_table_name(seed: int) -> str:
-    """Mirror extract_embeddings.shuffled_method_name for OOF file names."""
-    return SHUFFLED if seed == 0 else f"{SHUFFLED}_seed{seed}"
+def seed_oof_dir(run_dir: Path, seed: int) -> Path:
+    """Where train_classical.py writes the OOF table for one shuffle seed.
+
+    Every seed trains as the registered method ``LongNetShuffled``, so all
+    seeds would otherwise collide on one immutable OOF path. Seed 0 is the
+    canonical run and writes the primary ``oof/``; seeds > 0 are diagnostic
+    profiles and land under ``diagnostics/shuffleseed<N>/oof/`` -- mirroring
+    ``train_classical.py``'s descriptor namespacing exactly.
+    """
+    return (
+        run_dir / "oof" if seed == 0
+        else run_dir / "diagnostics" / f"shuffleseed{seed}" / "oof"
+    )
 
 
-def load_oof(run_dir: Path, gene: str, method: str) -> pd.DataFrame:
-    path = run_dir / "oof" / f"{gene}_{method}_oof.csv"
+def load_oof(oof_dir: Path, gene: str, method: str) -> pd.DataFrame:
+    path = oof_dir / f"{gene}_{method}_oof.csv"
     if not path.is_file():
         raise ValidationError(f"Missing out-of-fold table: {path}")
     frame = pd.read_csv(path).sort_values("patient_id").reset_index(drop=True)
@@ -74,13 +84,16 @@ def rows_for_seed(
 ) -> list[dict[str, Any]]:
     """One rebuilt 6-test matched_controls family for a single shuffle seed."""
     rows: list[dict[str, Any]] = []
+    primary = run_dir / "oof"
     for gene in GENES:
-        reference = load_oof(run_dir, gene, REFERENCE)
+        # LongNet and MeanPool768 are seed-independent: always the primary run.
+        reference = load_oof(primary, gene, REFERENCE)
         reference_probability = reference["pred_prob"].to_numpy(dtype=float)
         for baseline in MATCHED_CONTROL_METHODS:
-            name = seed_table_name(seed) if baseline == SHUFFLED else baseline
+            oof_dir = seed_oof_dir(run_dir, seed) if baseline == SHUFFLED else primary
+            label = f"{gene}/{baseline}" + (f" seed{seed}" if baseline == SHUFFLED else "")
             labels, baseline_probability = aligned(
-                reference, load_oof(run_dir, gene, name), f"{gene}/{name}"
+                reference, load_oof(oof_dir, gene, baseline), label
             )
             auc_reference, auc_baseline, p_value = delong_pvalue(
                 labels, reference_probability, baseline_probability
@@ -97,7 +110,7 @@ def rows_for_seed(
                     "shuffle_seed": seed,
                     "gene": gene,
                     "baseline": baseline,
-                    "table": name,
+                    "oof_dir": str(oof_dir),
                     "n": len(labels),
                     "n_positive": int(labels.sum()),
                     "auc_longnet": auc_reference,
