@@ -32,7 +32,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 import pandas as pd
@@ -105,12 +105,21 @@ def meanpool768_projection_sha256() -> str:
     return hashlib.sha256(meanpool768_projection().tobytes()).hexdigest()
 
 
-def permuted_coordinates(patient_id: str, coords: torch.Tensor) -> torch.Tensor:
-    """Reassign each tile another tile's coordinates, seeded per patient."""
+def permuted_coordinates(
+    patient_id: str, coords: torch.Tensor, shuffle_seed: int = 0
+) -> torch.Tensor:
+    """Reassign each tile another tile's coordinates, seeded per patient+seed.
+
+    ``shuffle_seed`` enters the digest, so each seed yields an independent
+    permutation that is still fully determined by (version, patient, seed) --
+    no global RNG state, reproducible from the provenance record alone. The
+    pre-registration averages the ablation over K such seeds so the measured
+    delta is not an artifact of one permutation.
+    """
     n_tiles = len(coords)
     if n_tiles < 2:
         return coords.clone()
-    rng = stable_rng(COORDINATE_PERMUTATION_VERSION, patient_id)
+    rng = stable_rng(COORDINATE_PERMUTATION_VERSION, patient_id, str(shuffle_seed))
     permutation = rng.permutation(n_tiles)
     while np.array_equal(permutation, np.arange(n_tiles)):
         permutation = rng.permutation(n_tiles)
@@ -405,27 +414,49 @@ def run_slide_encoder(
     return vector
 
 
+def shuffled_method_name(shuffle_seed: int) -> str:
+    """Table name for one shuffle seed.
+
+    Seed 0 keeps the canonical ``LongNetShuffled`` name so it remains the
+    single registered method; extra seeds are written as sibling tables that
+    are NOT methods. Each analysis run therefore trains exactly one
+    LongNetShuffled, keeping the matched_controls family at 6 tests.
+    """
+    return (
+        "LongNetShuffled" if shuffle_seed == 0
+        else f"LongNetShuffled_seed{shuffle_seed}"
+    )
+
+
 def aggregate_vectors(
     patient_id: str,
     payload: dict[str, Any],
     slide_encoder: torch.nn.Module,
+    shuffle_seeds: Sequence[int] = (0,),
 ) -> dict[str, np.ndarray]:
-    """Produce every slide-level vector from one shared tile bag."""
+    """Produce every slide-level vector from one shared tile bag.
+
+    Every shuffle seed reuses this bag, so K seeds cost K slide-encoder
+    passes and zero extra tile-encoder work.
+    """
     tile_embeds = payload["tile_embeds"]
     coords = payload["coords"]
     longnet = run_slide_encoder(slide_encoder, tile_embeds, coords)
-    shuffled = run_slide_encoder(
-        slide_encoder,
-        tile_embeds,
-        permuted_coordinates(patient_id, coords),
-    )
+    shuffles = {
+        shuffled_method_name(seed): run_slide_encoder(
+            slide_encoder,
+            tile_embeds,
+            permuted_coordinates(patient_id, coords, seed),
+        )
+        for seed in shuffle_seeds
+    }
     mean_pool = tile_embeds.float().mean(dim=0).cpu().numpy()
     if mean_pool.shape != (1536,):
         raise RuntimeError(f"Expected 1536-d mean-pool vector, got {mean_pool.shape}")
     mean_pool_768 = mean_pool.astype(np.float32) @ meanpool768_projection()
     vectors = {
         "LongNet": longnet,
-        "LongNetShuffled": shuffled,
+        **shuffles,
         "MeanPool": mean_pool,
         "MeanPool768": mean_pool_768,
         "Trivial": trivial_vector(
@@ -435,8 +466,15 @@ def aggregate_vectors(
         ),
     }
     for method, vector in vectors.items():
-        expected = (METHOD_FEATURE_DIMENSIONS[method],)
-        if vector.shape != expected or not np.isfinite(vector).all():
+        # Extra shuffle seeds are not registered methods; they carry the
+        # dimension of the method they stand in for.
+        if method in METHOD_FEATURE_DIMENSIONS:
+            dimension = METHOD_FEATURE_DIMENSIONS[method]
+        elif method.startswith("LongNetShuffled_seed"):
+            dimension = METHOD_FEATURE_DIMENSIONS["LongNetShuffled"]
+        else:
+            raise RuntimeError(f"Unregistered slide-vector table: {method}")
+        if vector.shape != (dimension,) or not np.isfinite(vector).all():
             raise RuntimeError(f"{method} vector is invalid for {patient_id}")
     return vectors
 
@@ -501,6 +539,7 @@ def process_slide(
     device: torch.device,
     model_provenance: dict[str, Any],
     resume: bool,
+    shuffle_seeds: Sequence[int] = (0,),
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     if bag_path.exists():
         if not resume:
@@ -515,7 +554,9 @@ def process_slide(
             stride=stride,
             model=model_provenance,
         )
-        vectors = aggregate_vectors(row.patient_id, payload, slide_encoder)
+        vectors = aggregate_vectors(
+            row.patient_id, payload, slide_encoder, shuffle_seeds
+        )
         return vectors, payload["metadata"]
 
     try:
@@ -605,7 +646,9 @@ def process_slide(
         max_bag_tiles=MAX_BAG_TILES,
     )
     atomic_torch_save(payload, bag_path)
-    vectors = aggregate_vectors(row.patient_id, payload, slide_encoder)
+    vectors = aggregate_vectors(
+        row.patient_id, payload, slide_encoder, shuffle_seeds
+    )
     return vectors, metadata
 
 
@@ -616,7 +659,17 @@ def vector_frame(
     method: str,
     extraction_id: str,
     cohort_id: str,
+    shuffle_seed: int | None = None,
 ) -> pd.DataFrame:
+    """Build one slide-vector table.
+
+    ``method`` is the REGISTERED method identity and is what lands in the
+    ``method`` column; train_classical.py requires that column to equal its
+    own ``--method``, so an extra shuffle seed must still be labelled
+    ``LongNetShuffled``. The seed is carried in its own column and in the file
+    name instead, which keeps every seed trainable as the one registered
+    method and the matched_controls family at 6 tests.
+    """
     if not vectors:
         return pd.DataFrame()
     matrix = np.stack(vectors)
@@ -628,6 +681,8 @@ def vector_frame(
     )
     frame.insert(0, "cohort_id", cohort_id)
     frame.insert(0, "extraction_id", extraction_id)
+    if shuffle_seed is not None:
+        frame.insert(0, "shuffle_seed", shuffle_seed)
     frame.insert(0, "method", method)
     frame.insert(0, "patient_id", patient_ids)
     return frame
@@ -651,6 +706,18 @@ def main() -> None:
         type=int,
         default=TILE_STRIDE,
         help="Lattice spacing in target-MPP pixels; 512 px = 256 um",
+    )
+    parser.add_argument(
+        "--shuffle-seeds",
+        default="0",
+        help=(
+            "Comma-separated coordinate-permutation seeds for the "
+            "LongNetShuffled control (pre-registered K=5: 0,1,2,3,4). Seed 0 "
+            "writes LongNetShuffled_embeddings.csv; each extra seed writes a "
+            "sibling LongNetShuffled_seed<N>_embeddings.csv. Extra seeds are "
+            "NOT registered methods, so a run still trains exactly one "
+            "LongNetShuffled and the matched_controls family stays at 6 tests."
+        ),
     )
     parser.add_argument("--min-tissue-fraction", type=float, default=0.10)
     parser.add_argument("--thumbnail-size", type=int, default=2048)
@@ -692,6 +759,20 @@ def main() -> None:
             "Extraction requires --target-mpp 0.5 --tile-size 256 "
             f"--stride {TILE_STRIDE}"
         )
+    try:
+        shuffle_seeds = [
+            int(item.strip())
+            for item in args.shuffle_seeds.split(",")
+            if item.strip()
+        ]
+    except ValueError as exc:
+        raise SystemExit(f"--shuffle-seeds must be integers: {exc}") from exc
+    if not shuffle_seeds or shuffle_seeds[0] != 0:
+        raise SystemExit("--shuffle-seeds must start with 0 (the canonical seed)")
+    if len(set(shuffle_seeds)) != len(shuffle_seeds):
+        raise SystemExit(f"--shuffle-seeds repeats a seed: {shuffle_seeds}")
+    if any(seed < 0 for seed in shuffle_seeds):
+        raise SystemExit("--shuffle-seeds must be non-negative")
     output_dir = require_extraction_dir(args.output_dir)
     extraction_id = output_dir.name
     cohort, cohort_id = load_cohort(args.cohort)
@@ -753,6 +834,8 @@ def main() -> None:
         "stride_um": args.stride * args.target_mpp,
         "max_bag_tiles": MAX_BAG_TILES,
         "min_tissue_fraction": args.min_tissue_fraction,
+        "shuffle_seeds": list(shuffle_seeds),
+        "coordinate_permutation_version": COORDINATE_PERMUTATION_VERSION,
         "thumbnail_size": args.thumbnail_size,
         "slide_md5_verified": not args.skip_slide_md5,
         "model_weight_hashes_computed": not args.skip_model_weight_hash,
@@ -784,8 +867,18 @@ def main() -> None:
         atomic_write_json(provenance_path, extraction_config)
 
     completed_ids: list[str] = []
+    shuffle_tables = [shuffled_method_name(seed) for seed in shuffle_seeds]
+    shuffle_table_seed = {
+        shuffled_method_name(seed): seed
+        for seed in shuffle_seeds
+        if shuffled_method_name(seed) not in CLASSICAL_METHODS
+    }
+    # Seed 0's table IS "LongNetShuffled", already in CLASSICAL_METHODS.
+    vector_tables = list(CLASSICAL_METHODS) + [
+        name for name in shuffle_tables if name not in CLASSICAL_METHODS
+    ]
     method_vectors: dict[str, list[np.ndarray]] = {
-        method: [] for method in CLASSICAL_METHODS
+        method: [] for method in vector_tables
     }
     manifest_rows: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
@@ -811,9 +904,10 @@ def main() -> None:
                 device=device,
                 model_provenance=model_provenance,
                 resume=args.resume,
+                shuffle_seeds=shuffle_seeds,
             )
             completed_ids.append(row.patient_id)
-            for method in CLASSICAL_METHODS:
+            for method in vector_tables:
                 method_vectors[method].append(vectors[method])
             manifest_rows.append(
                 {
@@ -852,17 +946,19 @@ def main() -> None:
     artifacts = {
         "manifest_sha256": sha256_file(output_dir / "extraction_manifest.csv")
     }
-    for method in CLASSICAL_METHODS:
+    for table in vector_tables:
+        seed = shuffle_table_seed.get(table)
         frame = vector_frame(
             completed_ids,
-            method_vectors[method],
-            method=method,
+            method_vectors[table],
+            method="LongNetShuffled" if seed is not None else table,
             extraction_id=extraction_id,
             cohort_id=cohort_id,
+            shuffle_seed=seed,
         )
-        table_path = output_dir / f"{method}_embeddings.csv"
+        table_path = output_dir / f"{table}_embeddings.csv"
         atomic_write_csv(table_path, frame)
-        artifacts[f"{method.lower()}_sha256"] = sha256_file(table_path)
+        artifacts[f"{table.lower()}_sha256"] = sha256_file(table_path)
     extraction_config["completed_at"] = utc_now()
     extraction_config["n_patients"] = len(completed_ids)
     extraction_config["trivial_feature_names"] = list(TRIVIAL_FEATURE_NAMES)
