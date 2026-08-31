@@ -33,6 +33,37 @@ index 12d44aa..2a46691 100644
      print("Tile encoder param #", sum(p.numel() for p in tile_encoder.parameters()))
  
      if local_slide_encoder_path:
+diff --git a/gigapath/slide_encoder.py b/gigapath/slide_encoder.py
+index 8e9bd2d..4a497f9 100644
+--- a/gigapath/slide_encoder.py
++++ b/gigapath/slide_encoder.py
+@@ -149,8 +149,9 @@ class LongNetViT(nn.Module):
+         # calculate the segment length
+         segment_length = np.linspace(np.log2(1024), int(np.log2(max_seq_len)), 5)
+         segment_length = np.power(2, segment_length).astype(int)
+-        # convert to str format
+-        segment_length = str(list(segment_length))
++        # convert to str format with plain ints; under NumPy 2 the scalar
++        # repr is "np.int64(...)", which breaks the eval in EncoderConfig
++        segment_length = str([int(x) for x in segment_length])
+         return segment_length
+ 
+     def _init_weights(self, m):
+diff --git a/gigapath/torchscale/architecture/config.py b/gigapath/torchscale/architecture/config.py
+index 36fe022..1cd2754 100644
+--- a/gigapath/torchscale/architecture/config.py
++++ b/gigapath/torchscale/architecture/config.py
+@@ -1,6 +1,10 @@
+ # Copyright (c) 2022 Microsoft
+ # Licensed under The MIT License [see LICENSE for details]
+ 
++# NumPy 2 compatibility: segment_length/dilated_ratio strings may contain
++# "np.int64(...)" reprs, so np must be resolvable at the eval sites below.
++import numpy as np  # noqa: F401
++
+ 
+ class EncoderConfig(object):
+     def __init__(self, **kwargs):
 diff --git a/gigapath/torchscale/architecture/encoder.py b/gigapath/torchscale/architecture/encoder.py
 index 62ab174..95e31a8 100644
 --- a/gigapath/torchscale/architecture/encoder.py
@@ -399,7 +430,7 @@ index 80ad600..b7c681d 100644
          return attn, attn_weights
  
 diff --git a/gigapath/torchscale/model/LongNet.py b/gigapath/torchscale/model/LongNet.py
-index 1f9434a..8a7f598 100644
+index 1f9434a..2ff032c 100644
 --- a/gigapath/torchscale/model/LongNet.py
 +++ b/gigapath/torchscale/model/LongNet.py
 @@ -10,7 +10,7 @@ from torchscale.model import LongNetConfig as longnet_arch
@@ -411,20 +442,22 @@ index 1f9434a..8a7f598 100644
  from fairscale.nn import checkpoint_wrapper, wrap
  
  
-@@ -117,7 +117,11 @@ def make_longnet_from_name(config_name: str,
+@@ -117,7 +117,13 @@ def make_longnet_from_name(config_name: str,
  
      # set dilated ratio and segment length
      longnet_args['dilated_ratio'] = dilated_ratio
 -    longnet_args['segment_length'] = segment_length
 +
-+    if isinstance(segment_length, (list, tuple)):
++    if not isinstance(segment_length, str):
++        # Coerce any iterable (list/tuple/ndarray, possibly of np.int64) to
++        # plain ints so the repr below never contains "np.int64(...)".
 +        segment_length = [int(x) for x in segment_length]
 +
 +    longnet_args['segment_length'] = str(segment_length)
  
      print('dilated_ratio: ', dilated_ratio)
      print('segment_length: ', segment_length)
-@@ -125,4 +129,4 @@ def make_longnet_from_name(config_name: str,
+@@ -125,4 +131,4 @@ def make_longnet_from_name(config_name: str,
      longnet_args = EncoderConfig(**longnet_args)
      model = LongNetEncoder(longnet_args)
      print('Number of trainable LongNet parameters: ', sum(p.numel() for p in model.parameters() if p.requires_grad))
