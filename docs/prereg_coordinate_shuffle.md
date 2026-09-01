@@ -235,3 +235,93 @@ No ablation number existed at the time of this amendment.
 
 **Code state.** Base analysis code `5ee8ff9e`; OOF wiring corrected at
 `2a55c5fe`. Both predate any computed LongNet-vs-LongNetShuffled delta.
+
+---
+
+## Amendment 2 — 2026-09-01 — gigapath patch reconciliation (substantive; pending Arian's review)
+
+**Reason.** The pinned Prov-GigaPath patch did not run on this box. Three
+successive smoke tests (2 slides each) failed before any tile was embedded:
+
+1. `NameError: name 'np' is not defined` at `torchscale/architecture/config.py`,
+   where `segment_length` is `eval()`-ed. Under NumPy 2 the scalar repr is
+   `np.int64(1024)` rather than `1024`, and pristine `3505f87e` does not import
+   `np` at that site.
+2. With that fixed, `401 Unauthorized` fetching `slide_encoder.pth` — traced not
+   to the patch but to an invalid `HF_TOKEN` (see "Token" below).
+3. With a valid token, `RuntimeError: Subtraction with a bool tensor is not
+   supported` at `custom_multihead_attention.py`, inside the slide-encoder
+   forward pass.
+
+**Finding.** Prov-GigaPath `3505f87e` ships two multihead-attention
+implementations. Nothing in the pristine tree imports the `custom_*` one:
+`encoder.py` and `custom_dilated_attention.py` both import
+`torchscale.component.multihead_attention`. `custom_multihead_attention.py` is
+therefore unreachable dead code upstream — which is why its own broken import
+(`flash_attn_varlen_func` from a module that does not export it) never mattered.
+The previous patch redirected both imports onto that dormant subtree and then
+repaired it. On this stack the subtree does not execute: the bool-mask error
+above, then `unpad_input` returning 5 values unpacked into 4, then an
+`ImportError` when the `custom_*` files alone were reverted.
+
+**Resolution.** Both import redirects and the two `custom_*` attention fixups
+were dropped, leaving the attention files pristine. The four hunks that are real
+and needed were kept: checkpoint loading (`pipeline.py`, `slide_encoder.py`) and
+the NumPy-2 `segment_length` fixes (`config.py`, `LongNet.py`).
+
+**Basis, stated precisely.** The custom attention subtree **does not execute on
+this stack**. This is **not** a demonstration that the two attention
+implementations compute the same thing: the custom configuration never produced
+a vector, so no comparison exists and none is claimed. Supporting provenance is
+that pristine attention is the code path behind the box's 335-slide Phase 2 run
+(0 failures, `phase2_summary.json`). Verified afterwards that the retained
+configuration produces valid, input-responsive slide vectors: two smoke slides
+gave distinct 768-d embeddings (cosine 0.899, all 768 dimensions differing;
+equal L2 norms are forced by the final LayerNorm, `sqrt(768) = 27.7128`).
+
+**Commits.** `83bcb002` (Arian's regenerated patch, cherry-picked from
+`origin/Arian` `36c1af27`) and `0da954c5` (this reconciliation).
+
+**Pinned artifact.** `third_party_patches/prov-gigapath-lambda-local-edits.patch`
+moved `ea246c9f...` -> `b4d63657...` -> `282e3e8d...` (4 files, 101 lines).
+`validation.py` pins the patch **path**, not a hash constant; the live
+`git diff` of the checkout is compared to that file at runtime, so both sides
+move together and no constant was "bumped". Verified: live diff and patch file
+both hash to `282e3e8d...`, and `load_models`' commit+patch pin passes.
+
+**Also fixed (would have cost the run).** `torch.__version__` is a
+`TorchVersion` object, written into every bag's metadata, while every consumer
+loads bags with `weights_only=True`. `train_mil.py` (`:126`, `:536`) would have
+failed on its first bag **after** the full extraction, and `--resume` would have
+been unusable on an interrupted run. The write site now stores `str(...)`; an
+`add_safe_globals([TorchVersion])` allowlist keeps bags written before the fix
+(including the box's 181 um set) readable.
+
+**Environment dependence.** The pinned patch now encodes NumPy-2-specific
+`segment_length` handling, so the artifact is tied to that environment in a way
+it previously was not.
+
+**Scope of change.** Third-party model-loading and attention wiring only.
+Unchanged and verified against `3c223bf2`: `verdict()` and `summarize()` are
+byte-identical (md5 `ef1646d7...` and `7bdc542a...`); `FAMILY_SIZE`, `ALPHA`,
+and the `--shuffle-seeds` default `0,1,2,3,4` are untouched. The claim, the
+decision statistic (`p_bh` within the 6-test `matched_controls` family), K = 5,
+the per-seed DeLong form, the least-favourable-p rule, and the two-stage density
+plan are all unchanged.
+
+Unlike Amendment 1 this is recorded as **substantive, not plumbing**: it changes
+which attention implementation LongNet uses. It was reconciled here because the
+alternative does not run, and it is pending Arian's review.
+
+**Token.** The `HF_TOKEN` on the box was invalid; `~/.bashrc` held four
+`export HF_TOKEN=` lines, the last being the literal placeholder
+`your_hf_token_here`. The box's August 181 um work therefore never
+authenticated — it succeeded because `~/.cache/slide_encoder.pth` (330 MB,
+fetched 21 Jun) was already present. The weights are the genuine gated
+checkpoint, so this does not affect what LongNet computed; it is recorded as
+provenance, not as a defect.
+
+**Verification at the time of this amendment.** Stage 1 clean (2 patients, 9
+embedding tables, no errors) and the pre-registered inertness gate passed:
+`LongNet` vs `LongNetShuffled` differ, and all 10 pairs of the K = 5 shuffle
+tables are distinct. No ablation number exists.
