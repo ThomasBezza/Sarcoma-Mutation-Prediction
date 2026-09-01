@@ -27,6 +27,16 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
+
+# Bags written before the str() fix at extract_embeddings.py embed
+# torch.__version__ as a TorchVersion object, which weights_only=True refuses.
+# Allowlisting it keeps those bags readable; newly written bags store a str.
+try:
+    from torch.torch_version import TorchVersion
+    torch.serialization.add_safe_globals([TorchVersion])
+except Exception:  # older torch without add_safe_globals
+    pass
+
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 from torch.utils.data import DataLoader, Dataset
