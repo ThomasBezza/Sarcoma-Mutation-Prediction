@@ -37,6 +37,16 @@ from typing import Any, Sequence
 import numpy as np
 import pandas as pd
 import torch
+
+# Bags written before the str() fix at extract_embeddings.py embed
+# torch.__version__ as a TorchVersion object, which weights_only=True refuses.
+# Allowlisting it keeps those bags readable; newly written bags store a str.
+try:
+    from torch.torch_version import TorchVersion
+    torch.serialization.add_safe_globals([TorchVersion])
+except Exception:  # older torch without add_safe_globals
+    pass
+
 from PIL import ImageFile
 
 from tiles import (
@@ -273,7 +283,7 @@ def load_models(
             "required_patch_sha256": sha256_file(patch_path),
         },
         "timm_version": getattr(timm, "__version__", "unknown"),
-        "torch_version": torch.__version__,
+        "torch_version": str(torch.__version__),
         "device": str(device),
         "coordinate_permutation_version": COORDINATE_PERMUTATION_VERSION,
         "meanpool768_projection_version": MEANPOOL768_PROJECTION_VERSION,
