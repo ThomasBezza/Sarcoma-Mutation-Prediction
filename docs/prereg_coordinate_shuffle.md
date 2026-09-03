@@ -325,3 +325,175 @@ provenance, not as a defect.
 embedding tables, no errors) and the pre-registered inertness gate passed:
 `LongNet` vs `LongNetShuffled` differ, and all 10 pairs of the K = 5 shuffle
 tables are distinct. No ablation number exists.
+
+---
+
+## Amendment 3 — 2026-09-03 — per-seed directory mechanism (WRITTEN POST-HOC)
+
+### Ordering lapse, stated first
+
+**This amendment was written after the ablation numbers existed, not before.**
+`shuffle_delong.py` produced the Stage 1 result at **09:01:45–09:02:44 UTC on
+2026-09-03**; this amendment was written at **12:35 UTC the same day**, roughly
+three and a half hours later. The pre-registration's own discipline — and an
+explicit commitment made while the seed runs were training — was that the
+disclosure would precede the number. It did not. The cause was that steps 4
+through 7 were launched as a single unattended script, so step 7 executed
+without a pause for the amendment to be written.
+
+The bounded reason this does not reach the interpretation of the result: this
+amendment records only the **mechanism by which the K=5 seed tables were fed to
+the trainer** — a directory layout — and changes nothing about the decision
+rule, the decision statistic, the correction family, or K. Those were fixed and
+pushed at `7067cc54`/`3c223bf2` and are unchanged in the code that produced the
+numbers (`c4ef43cb`), days before extraction began. The lapse is in the
+provenance record's ordering, not in the analysis. That is a bounded claim, and
+a reader is entitled to weigh it themselves rather than take it on assurance.
+
+### The mechanism
+
+There was **one** extraction, at `c4ef43cb`
+(`data/processed/cohort_335_lattice512`, 335 slides, 825,934 tiles). The K=5
+shuffle tables are five aggregations of that single extraction's bags, differing
+only in the coordinate permutation applied before the slide encoder. **These are
+not five extractions.**
+
+`train_classical.py:307` requires the embeddings file to be
+`<extraction_dir>/<method>_embeddings.csv` exactly. The seed tables are written
+by `extract_embeddings.shuffled_method_name()` as
+`LongNetShuffled_seed<N>_embeddings.csv`, which that guard rejects. Each seed's
+table was therefore placed in its own directory under the canonical name, beside
+a copy of the original extraction provenance and manifest:
+
+```
+data/processed/cohort_335_lattice512_seed1/
+    LongNetShuffled_embeddings.csv      <- byte-identical copy of
+                                           cohort_335_lattice512/LongNetShuffled_seed1_embeddings.csv
+    extraction.provenance.json          <- copy of the one extraction's provenance
+    extraction_manifest.csv             <- copy of the one extraction's manifest
+  ... likewise _seed2, _seed3, _seed4
+```
+
+The bytes are identical; only the path differs. The guards pass on their own
+terms rather than by exception: `:363` matches `cohort_id`; `:365` compares the
+provenance's `extraction_id` against the **CSV column**, not the directory name,
+so both read `cohort_335_lattice512`; `:367` `require_extraction_provenance`
+validates slide-MD5 verification, model weight hashes, the gigapath pin, and the
+mpp/tile/stride contract from the copied provenance. `:370` returns the CSV's
+`extraction_id`, so every resulting OOF table records the real extraction and
+`shuffle_delong`'s single-extraction check passes.
+
+A second, unrelated obstacle was that `train_classical.py` contains no `mkdir`:
+the diagnostic namespace's `oof/`, `models/`, `logs/`, `attention/` are assumed
+to exist and are never created, so `joblib.dump` failed on the first fold
+checkpoint. This is a pre-existing latent defect affecting **any** diagnostic
+profile (`--fold-scheme site`, `--train-positives`, `--shuffle-seed`); it had
+never been exercised. It was resolved by creating the directories on the
+filesystem, again without modifying pinned code.
+
+### Why the one-line code fix was rejected
+
+The direct fix is to make the filename guard seed-aware — a single hunk in
+`load_embedding_matrix`. It was written, and is preserved on branch
+`seed-path-fix` (`eee248b9`). It was **rejected** because committing it moves
+`HEAD` off `c4ef43cb`, and `c4ef43cb` is pinned by **two** independent records:
+the run manifest (`train_classical.py:675`) and the **extraction provenance**
+(`:697`), the latter attesting a 19-hour GPU artifact. Both locks then fail.
+The directory route satisfies both locks as designed; the code route violated
+one of them and would have required re-pinning a provenance record after the
+artifacts it attests were produced.
+
+### Nothing was re-pinned
+
+Under this mechanism no provenance record was edited, no commit was rewritten,
+and no cross-commit equivalence is claimed. Everything — the extraction, all 24
+primary OOF tables, all 12 seed OOF tables, the analysis, and the ablation — was
+produced at `c4ef43cb`. (An earlier option considered re-pinning the run to the
+fixed commit; that would have required demonstrating byte-identity of an
+existing table across the two commits. It is moot here: this mechanism moves
+nothing.)
+
+### Scope, verified not asserted
+
+Design elements confirmed unchanged at `c4ef43cb`:
+
+| element | value |
+|---|---|
+| `verdict()` md5 | `ef1646d7e443272d65fd62715ed4b5ba` |
+| `summarize()` md5 | `7bdc542a4145c68682b6bf3d28fa4458` |
+| `FAMILY_SIZE` | `len(GENES) * len(MATCHED_CONTROL_METHODS)` = 6 |
+| `ALPHA` | `0.05` |
+| `--shuffle-seeds` default | `0,1,2,3,4` |
+
+The claim, the decision statistic (`p_bh` within the 6-test `matched_controls`
+family), K = 5, the per-seed DeLong form, the least-favourable-p rule, and the
+two-stage density plan are unchanged.
+
+---
+
+## Decision note — 2026-09-03 — Stage 2 will not be run
+
+The team reviewed the Stage 1 result (256 µm, stride 512) and **decided not to
+proceed to Stage 2 (181 µm)**. Stage 1 is the reported result.
+
+### Stage 1 outcome, by the rule fixed at `c4ef43cb`
+
+| gene | delta_median (K=5) | range | worst `p_bh` | verdict |
+|---|---|---|---|---|
+| TP53 | +0.0002 | −0.0002 … +0.0113 | 0.994 | **null** |
+| PIK3CA | +0.0491 | +0.0102 … +0.0816 | 0.916 | **null** |
+| NTRK3 | −0.0117 | −0.0500 … +0.0340 | 0.940 | **null** |
+
+Null on all three genes, far from the α = 0.05 boundary. The control is not
+inert: `LongNet` and `LongNetShuffled` differ, and all ten pairs of the five
+shuffle tables are distinct, so this is a measurement rather than a broken arm.
+
+### What may and may not be claimed
+
+Per the pre-registration, a Stage 1 null reported **without** Stage 2 carries the
+limitation that 256 µm cannot distinguish "no spatial-context contribution" from
+"a contribution too sparse to resolve at this density". The honest claim is:
+
+> **No detectable spatial-context contribution at 256 µm sampling.**
+
+This is **not** to be upgraded to "spatial context is irrelevant to LongNet", and
+Stage 2 was left unrun by choice, not by evidence.
+
+### Limitations to disclose first, not defend
+
+1. **Density was not varied.** The pre-registered Stage 2 at 181 µm — roughly
+   double the tiles per bag and therefore double the spatial structure available
+   to disrupt — was available and was not run. A reviewer will ask; the answer is
+   that it was a resourcing decision.
+
+2. **PIK3CA's shuffle deltas were uniformly positive across all five seeds**
+   (+0.0102 to +0.0816, median +0.0491) — the direction the hypothesis predicts,
+   and the largest effect of the three genes. It must be disclosed, and it must
+   be disclosed *in context*: on PIK3CA, `LongNet` scores **AUC 0.512
+   (95% CI 0.398–0.617)** and `LongNetShuffled` scores **0.430**. Both arms are
+   at or below chance. The delta is therefore a difference between two
+   non-predictive models, not a suppressed signal, and it should not be presented
+   as an underpowered effect that greater density might have recovered. Reporting
+   it as such would overstate it in the direction of the original hypothesis.
+
+3. **The rare-gene premise did not hold at all.** The pre-registered claim was
+   that LongNet's *rare-gene advantage* comes from spatial context. On this
+   cohort there is no rare-gene advantage to explain: LongNet scores 0.512 on
+   PIK3CA (27 positives) and 0.469 on NTRK3 (38 positives) — chance and below
+   chance. The ablation therefore returns a null on a premise that is itself
+   unsupported here, which is a more fundamental limitation than the density
+   caveat and should lead the discussion.
+
+4. **TransMIL is near chance on both rare genes** (PIK3CA 0.517, NTRK3 0.510).
+   This is the low-sample non-convergence anticipated for this regime; it is
+   reported as such and is not a defect.
+
+### What Stage 1 does support
+
+On TP53 (209 positives) the models do discriminate: `LongNet` 0.757
+(0.700–0.807), `AbMIL` 0.779, `CLAM-SB` 0.765, against a `Trivial`
+tile-count/stain control at 0.520 — and LongNet beats that control with
+`p_bh` < 0.001. So slide-level features carry real TP53 signal that is not
+explained by tile count or stain statistics. What the ablation shows is that on
+this cohort that signal does not depend on tile coordinates: shuffling them
+moves TP53 AUC by +0.0002.
