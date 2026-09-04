@@ -26,7 +26,7 @@ token rather than a placeholder. A pre-consolidation backup is at
 
 Note also that the box ran its entire August 181 µm pipeline on an invalid
 token. It succeeded only because `~/.cache/slide_encoder.pth` was already
-present and `f1bba909` made the loader fall back to it. "The pipeline produced
+present and `e4e2326f` made the loader fall back to it. "The pipeline produced
 results" is not evidence the token works.
 
 ## 2. The box cannot reach GitHub
@@ -100,6 +100,6 @@ around the guard without moving `HEAD` (see Amendment 3 in
 `torch.__version__` is a `TorchVersion` object. It was written into every bag's
 metadata while every consumer loads bags with `weights_only=True`, which refuses
 to unpickle it — so `train_mil.py` would have failed on its first bag *after* a
-full extraction, and `--resume` was unusable. Fixed at `0da954c5`: the write site
+full extraction, and `--resume` was unusable. Fixed at `ae2e3611`: the write site
 stores `str(...)`, and an `add_safe_globals([TorchVersion])` allowlist keeps bags
 written before the fix (including the August 181 µm set) readable.

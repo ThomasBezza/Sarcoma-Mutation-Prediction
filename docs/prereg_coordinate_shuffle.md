@@ -4,8 +4,8 @@
 **Cohort:** `data/cohorts/cohort_335.csv` (335 patients; TP53 209/126, PIK3CA
 27/308, NTRK3 38/297).
 **Extraction:** 0.5 µm/px, 256-px tiles, fixed 512-px lattice (256 µm spacing).
-**Code state at writing:** `5ee8ff9e5b3276804ffa20b8d8e10400309f856c` (branch `prereg-a1-a4`),
-which is `origin/Arian` @ `4b9c969f` plus the A1 and A4 prerequisites
+**Code state at writing:** `1c94f3ae151344c51b80314197591d96cf5b340a` (branch `prereg-a1-a4`),
+which is `origin/Arian` @ `4345dbe6` plus the A1 and A4 prerequisites
 below. This document is committed on top of that commit, so the code it
 pins predates it and the first ablation number postdates both.
 
@@ -54,7 +54,7 @@ better-performing predictor than any single shuffle, which shrinks delta and
 biases the test toward the null; it also corresponds to no model we would ever
 deploy. Taking the least-favourable p is deliberately conservative.
 
-*Implementation.* **Landed at `5ee8ff9e`.** Before that commit the pipeline
+*Implementation.* **Landed at `1c94f3ae`.** Before that commit the pipeline
 produced exactly **one** permutation per patient — `permuted_coordinates` was
 seeded on `sha256("coordinate-permutation-v1" ⁝ patient_id)` with no seed
 parameter — so K = 5 was not expressible. The seed now enters the digest, and
@@ -67,7 +67,7 @@ its method column, so each run trains exactly one LongNetShuffled and the
 Cost is modest, not prohibitive: the shuffled vectors are computed from the
 saved bag on the resume path, which recomputes slide-level vectors without
 re-running the tile encoder (`scripts/extract_embeddings.py:549-559` at
-`5ee8ff9e`), so K permutations cost K slide-encoder passes (~1–2 h each), not
+`1c94f3ae`), so K permutations cost K slide-encoder passes (~1–2 h each), not
 K extractions (~40 h).
 
 ### A2 — Decision statistic is `p_bh` within `matched_controls` (family size 6)
@@ -110,7 +110,7 @@ plus a fresh extraction plus a full 8-method run** — not a re-analysis.
 
 Of the two available paths — (a) a full 8-method run at 181 µm, or (b) a
 minimal standalone paired DeLong over the OOF tables — **we chose (b), and it
-is written: `scripts/shuffle_delong.py`, landed at `5ee8ff9e`.** It rebuilds the
+is written: `scripts/shuffle_delong.py`, landed at `1c94f3ae`.** It rebuilds the
 6-test `matched_controls` family per seed, BH-adjusts within it, and decides on
 the least-favourable `p_bh` across seeds, importing `delong_pvalue`,
 `bh_adjust` and `paired_delta_interval` from `analyze_results.py` rather than
@@ -121,11 +121,11 @@ improvised after seeing a null.
 ### A5 — Degenerate permutation guarded
 
 The identity permutation is rejected in code
-(`scripts/extract_embeddings.py:124-125` at `5ee8ff9e`), so a "shuffle" that
+(`scripts/extract_embeddings.py:124-125` at `1c94f3ae`), so a "shuffle" that
 silently changes nothing cannot occur. Applying the *same* permutation to tile
 embeddings and coordinates would also be a no-op for the pairing; the pipeline
 permutes coordinates only, against fixed tile order
-(`scripts/extract_embeddings.py:444-451` at `5ee8ff9e`). Recorded here so the
+(`scripts/extract_embeddings.py:444-451` at `1c94f3ae`). Recorded here so the
 control's validity is checkable rather than assumed.
 
 ---
@@ -166,10 +166,10 @@ Let `delta` be the median across K = 5 seeds, and `p` the least-favourable
 ## 6. Prerequisites — must land before extraction
 
 1. **A1** — seed parameter on `permuted_coordinates` / `stable_rng` and K = 5
-   shuffled vectors. **Landed at `5ee8ff9e`** (`--shuffle-seeds 0,1,2,3,4`;
+   shuffled vectors. **Landed at `1c94f3ae`** (`--shuffle-seeds 0,1,2,3,4`;
    default `0` leaves prior behaviour unchanged).
 2. **A4 path choice** — resolved to path (b). **`scripts/shuffle_delong.py`
-   landed at `5ee8ff9e`.**
+   landed at `1c94f3ae`.**
 3. Extraction into a fresh directory at stride 512, per `README.md`. *Pending —
    this is the run this document precedes.*
 
@@ -205,7 +205,7 @@ looked for `{gene}_LongNetShuffled_seed<N>_oof.csv`, a filename the training
 path cannot emit under the `:319` constraint (OOF names are built from
 `--method` at `:784`).
 
-**Fix** (`origin/prereg-a1-a4` @ `2a55c5fe`):
+**Fix** (`origin/prereg-a1-a4` @ `9f6088c9`):
 
 - `train_classical --shuffle-seed N` (`:637`): seed 0 remains the canonical
   full-grid run writing the primary `oof/`; seeds >0 are diagnostic profiles
@@ -227,14 +227,14 @@ within the 6-test `matched_controls` family), K = 5, the per-seed DeLong form,
 the least-favourable-p decision rule, and the two-stage density plan.
 
 Verified against the diff rather than asserted: `verdict()` and `summarize()`
-are byte-identical between `7067cc54` and `2a55c5fe`; `FAMILY_SIZE`, `ALPHA`,
+are byte-identical between `6390c8e3` and `9f6088c9`; `FAMILY_SIZE`, `ALPHA`,
 `REFERENCE`, `SHUFFLED` and the `--shuffle-seeds` default `0,1,2,3,4` are
 untouched; `train_classical` changed no analysis-logic line.
 
 No ablation number existed at the time of this amendment.
 
-**Code state.** Base analysis code `5ee8ff9e`; OOF wiring corrected at
-`2a55c5fe`. Both predate any computed LongNet-vs-LongNetShuffled delta.
+**Code state.** Base analysis code `1c94f3ae`; OOF wiring corrected at
+`9f6088c9`. Both predate any computed LongNet-vs-LongNetShuffled delta.
 
 ---
 
@@ -279,8 +279,8 @@ configuration produces valid, input-responsive slide vectors: two smoke slides
 gave distinct 768-d embeddings (cosine 0.899, all 768 dimensions differing;
 equal L2 norms are forced by the final LayerNorm, `sqrt(768) = 27.7128`).
 
-**Commits.** `83bcb002` (Arian's regenerated patch, cherry-picked from
-`origin/Arian` `36c1af27`) and `0da954c5` (this reconciliation).
+**Commits.** `a9865103` (Arian's regenerated patch, cherry-picked from
+`origin/Arian` `36c1af27`) and `ae2e3611` (this reconciliation).
 
 **Pinned artifact.** `third_party_patches/prov-gigapath-lambda-local-edits.patch`
 moved `ea246c9f...` -> `b4d63657...` -> `282e3e8d...` (4 files, 101 lines).
@@ -302,7 +302,7 @@ been unusable on an interrupted run. The write site now stores `str(...)`; an
 it previously was not.
 
 **Scope of change.** Third-party model-loading and attention wiring only.
-Unchanged and verified against `3c223bf2`: `verdict()` and `summarize()` are
+Unchanged and verified against `53ae2ffb`: `verdict()` and `summarize()` are
 byte-identical (md5 `ef1646d7...` and `7bdc542a...`); `FAMILY_SIZE`, `ALPHA`,
 and the `--shuffle-seeds` default `0,1,2,3,4` are untouched. The claim, the
 decision statistic (`p_bh` within the 6-test `matched_controls` family), K = 5,
@@ -345,14 +345,14 @@ The bounded reason this does not reach the interpretation of the result: this
 amendment records only the **mechanism by which the K=5 seed tables were fed to
 the trainer** — a directory layout — and changes nothing about the decision
 rule, the decision statistic, the correction family, or K. Those were fixed and
-pushed at `7067cc54`/`3c223bf2` and are unchanged in the code that produced the
-numbers (`c4ef43cb`), days before extraction began. The lapse is in the
+pushed at `6390c8e3`/`53ae2ffb` and are unchanged in the code that produced the
+numbers (`129455e3`), days before extraction began. The lapse is in the
 provenance record's ordering, not in the analysis. That is a bounded claim, and
 a reader is entitled to weigh it themselves rather than take it on assurance.
 
 ### The mechanism
 
-There was **one** extraction, at `c4ef43cb`
+There was **one** extraction, at `129455e3`
 (`data/processed/cohort_335_lattice512`, 335 slides, 825,934 tiles). The K=5
 shuffle tables are five aggregations of that single extraction's bags, differing
 only in the coordinate permutation applied before the slide encoder. **These are
@@ -396,7 +396,7 @@ filesystem, again without modifying pinned code.
 The direct fix is to make the filename guard seed-aware — a single hunk in
 `load_embedding_matrix`. It was written, and is preserved on branch
 `seed-path-fix` (`eee248b9`). It was **rejected** because committing it moves
-`HEAD` off `c4ef43cb`, and `c4ef43cb` is pinned by **two** independent records:
+`HEAD` off `129455e3`, and `129455e3` is pinned by **two** independent records:
 the run manifest (`train_classical.py:675`) and the **extraction provenance**
 (`:697`), the latter attesting a 19-hour GPU artifact. Both locks then fail.
 The directory route satisfies both locks as designed; the code route violated
@@ -408,14 +408,14 @@ artifacts it attests were produced.
 Under this mechanism no provenance record was edited, no commit was rewritten,
 and no cross-commit equivalence is claimed. Everything — the extraction, all 24
 primary OOF tables, all 12 seed OOF tables, the analysis, and the ablation — was
-produced at `c4ef43cb`. (An earlier option considered re-pinning the run to the
+produced at `129455e3`. (An earlier option considered re-pinning the run to the
 fixed commit; that would have required demonstrating byte-identity of an
 existing table across the two commits. It is moot here: this mechanism moves
 nothing.)
 
 ### Scope, verified not asserted
 
-Design elements confirmed unchanged at `c4ef43cb`:
+Design elements confirmed unchanged at `129455e3`:
 
 | element | value |
 |---|---|
@@ -436,7 +436,7 @@ two-stage density plan are unchanged.
 The team reviewed the Stage 1 result (256 µm, stride 512) and **decided not to
 proceed to Stage 2 (181 µm)**. Stage 1 is the reported result.
 
-### Stage 1 outcome, by the rule fixed at `c4ef43cb`
+### Stage 1 outcome, by the rule fixed at `129455e3`
 
 | gene | delta_median (K=5) | range | worst `p_bh` | verdict |
 |---|---|---|---|---|
